@@ -113,3 +113,28 @@ it(
 	},
 	tscTimeout,
 );
+
+it(
+	"exits quietly when TypeScript stops reading its replies",
+	async () => {
+		const child = spawn(process.execPath, [join(repoRoot, "dist", "server.js")], { stdio: "pipe" });
+		try {
+			let stderr = "";
+			child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+			const status = new Promise<number | null>((resolve, reject) => {
+				child.on("error", reject);
+				child.on("close", resolve);
+			});
+			child.stdout.destroy();
+			// stdin stays open: only the reply that cannot be written ends the process.
+			child.stdin.write(
+				frame('{"jsonrpc":"2.0","id":1,"method":"closeProject","params":{"projectHandle":"p"}}'),
+			);
+			expect(await status).toBe(0);
+			expect(stderr).toBe("");
+		} finally {
+			if (child.exitCode === null && child.signalCode === null) child.kill();
+		}
+	},
+	tscTimeout,
+);

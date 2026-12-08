@@ -222,10 +222,11 @@ export function createRpcHandler(
 				dispatch(mapper, parseRequest(request.method, request.params));
 			} catch (error) {
 				// No reply can carry it. What the client got wrong (RpcError) is its to ignore; a failure of the
-				// mapper's own must leave a trace, and stdout is for replies.
+				// mapper's own must leave a trace, and stdout is for replies. `console.error`, not a write to
+				// `process.stderr`: a write to a closed stderr is an unhandled error, which ends the process.
 				if (!(error instanceof RpcError)) {
-					process.stderr.write(
-						`inspex: notification ${request.method} failed: ${error instanceof Error ? error.message : String(error)}\n`,
+					console.error(
+						`inspex: notification ${request.method} failed: ${error instanceof Error ? error.message : String(error)}`,
 					);
 				}
 			}

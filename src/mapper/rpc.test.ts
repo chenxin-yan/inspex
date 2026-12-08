@@ -161,7 +161,10 @@ describe("createRpcHandler", () => {
 				params: { fileName: "/a/api.openapi.jsonc", content: spec, projectHandle: "missing" },
 			}),
 		);
-		expect(unknownProj?.error).toBeUndefined();
+		expect(unknownProj).toMatchObject({
+			id: 5,
+			result: { text: expect.stringContaining("export type paths") },
+		});
 	});
 
 	it("forwards non-object openProject.options to parseOptions so inspex9 is reachable over RPC", () => {
@@ -204,14 +207,14 @@ describe("createRpcHandler", () => {
 
 	it("leaves a trace on stderr when the mapper fails a notification, not when the client got it wrong", () => {
 		const { send } = setup();
-		const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
 		try {
 			expect(send(JSON.stringify({ method: "initialize", params: {} }))).toEqual([]);
 			expect(stderr).not.toHaveBeenCalled();
 			const params = { positionEncodings: ["utf-8"] };
 			expect(send(JSON.stringify({ method: "initialize", params }))).toEqual([]);
 			expect(stderr).toHaveBeenCalledExactlyOnceWith(
-				"inspex: notification initialize failed: inspex needs the utf-16 position encoding.\n",
+				"inspex: notification initialize failed: inspex needs the utf-16 position encoding.",
 			);
 		} finally {
 			stderr.mockRestore();
