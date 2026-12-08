@@ -6,6 +6,7 @@ export type PositionEncoding = "utf-8" | "utf-16";
 export interface InitializeParams {
 	positionEncodings: PositionEncoding[];
 	locale?: string;
+	protocolVersion?: string;
 }
 
 export interface InitializeResult {
@@ -17,7 +18,8 @@ export interface OpenProjectParams {
 	/** Absolute tsconfig path, or "" for a project without a config file. */
 	configFileName: string;
 	projectHandle: string;
-	options?: Record<string, unknown>;
+	/** Raw `options` from tsconfig; validated by `parseOptions` so malformed values report `inspex9`. */
+	options?: unknown;
 	compilerOptions: Record<string, unknown>;
 }
 
@@ -43,9 +45,17 @@ export interface CloseProjectParams {
 }
 
 export const DiagnosticDirectivePolicy = { Ignore: 0, Expect: 1 } as const;
+export type DiagnosticDirectivePolicy =
+	(typeof DiagnosticDirectivePolicy)[keyof typeof DiagnosticDirectivePolicy];
 
-/** [originalStart, originalLength, virtualStart, virtualEnd, policy, unusedExpectDirectiveIndex] */
-export type MappedDiagnosticDirective = [number, number, number, number, number, number];
+export type MappedDiagnosticDirective = [
+	originalStart: number,
+	originalLength: number,
+	virtualStart: number,
+	virtualEnd: number,
+	policy: DiagnosticDirectivePolicy,
+	unusedExpectDirectiveIndex: number,
+];
 
 export interface DiagnosticDirectives {
 	unusedExpectDirectiveDiagnostics: { code: number; messageText: string }[];
