@@ -92,4 +92,10 @@ describe("locateJsonPointers", () => {
 		const [range] = locateJsonPointers(text, [["target"]]);
 		expect(range).toEqual({ start: text.indexOf('"hit"'), length: 5 });
 	});
+
+	it("locates values after a value nested deeper than the scanner recurses", () => {
+		const text = `{ "x-example": ${"[".repeat(600)}"]"${"]".repeat(600)}, "target": "hit" }`;
+		const [range] = locateJsonPointers(text, [["target"]]);
+		expect(range).toEqual({ start: text.indexOf('"hit"'), length: 5 });
+	});
 });

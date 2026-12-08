@@ -180,7 +180,8 @@ class Scanner {
 		const start = this.pos;
 		const c = this.text.charCodeAt(start);
 		const wanted = pointer !== undefined && this.descend(pointer);
-		if (c === 0x7b /* { */) this.members(pointer, wanted, 0x7d, true);
+		if (this.visit && !wanted && (c === 0x7b || c === 0x5b)) this.skipContainer();
+		else if (c === 0x7b /* { */) this.members(pointer, wanted, 0x7d, true);
 		else if (c === 0x5b /* [ */) this.members(pointer, wanted, 0x5d, false);
 		else if (c === 0x22) this.string();
 		else {
@@ -194,6 +195,26 @@ class Scanner {
 			this.pos += literal[0].length;
 		}
 		if (wanted) this.visit?.(pointer, start, this.pos - start);
+	}
+
+	/**
+	 * Skips an object or array without checking its syntax and without recursing, so that nesting deeper
+	 * than MAX_NESTING in a value nobody asked for does not stop the scan before the values after it.
+	 */
+	skipContainer(): void {
+		let depth = 0;
+		do {
+			this.skipTrivia();
+			const c = this.text.charCodeAt(this.pos);
+			if (c === 0x22) {
+				const end = skipString(this.text, this.pos);
+				if (end < 0) this.fail("Unterminated string.");
+				this.pos = end;
+			} else if (c === 0x7b || c === 0x5b) depth++;
+			else if (c === 0x7d || c === 0x5d) depth--;
+			else if (this.pos >= this.text.length) this.fail("Unexpected end of file.", this.pos, 0);
+			this.pos++;
+		} while (depth > 0);
 	}
 
 	members(pointer: string[] | undefined, wanted: boolean, close: number, isObject: boolean): void {
