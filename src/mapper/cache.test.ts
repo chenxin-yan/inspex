@@ -2,6 +2,7 @@
  * @module-tag windows
  * @module-tag macos
  */
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	existsSync,
@@ -211,7 +212,29 @@ it.each([
 	expect(gen).toHaveBeenCalledTimes(1);
 });
 
-it("prunes oldest entries when exceeding maxEntries or maxBytes", () => {
+it("prunes oldest entries past maxBytes, and does not store an entry larger than maxBytes", () => {
+	const { configFileName, cacheDir } = makeProject();
+	const cache = createProjectCache({ configFileName, codeIdentity: "v1", maxBytes: 1024 });
+	const put = (content: string, size: number) =>
+		cache.getOrGenerate({ format: ".openapi.jsonc", settings: "s", content }, () => ({
+			text: "x".repeat(size),
+			problems: [],
+		}));
+
+	put("1", 600);
+	const [first] = readdirSync(cacheDir);
+	const old = new Date("2000-01-01T00:00:00Z");
+	utimesSync(join(cacheDir, first ?? ""), old, old);
+	put("2", 600);
+	const kept = readdirSync(cacheDir);
+	expect(kept).toHaveLength(1);
+	expect(kept).not.toContain(first);
+
+	put("3", 2000);
+	expect(readdirSync(cacheDir)).toEqual(kept);
+});
+
+it("prunes oldest entries when exceeding maxEntries", () => {
 	const { configFileName, cacheDir } = makeProject();
 	const cache = createProjectCache({ configFileName, codeIdentity: "v1", maxEntries: 2 });
 	const make = (n: number): MappedSpec => ({ text: `export type T${n} = ${n};\n`, problems: [] });
@@ -227,6 +250,20 @@ it("prunes oldest entries when exceeding maxEntries or maxBytes", () => {
 	const remaining = readdirSync(cacheDir);
 	expect(remaining).toHaveLength(2);
 	expect(remaining).not.toContain(first);
+});
+
+it("regenerates an entry that is not a regular file, without opening it", ({ skip }) => {
+	if (process.platform === "win32") skip();
+	const { configFileName, cacheDir } = makeProject();
+	const cache = createProjectCache({ configFileName, codeIdentity: "v1" });
+	const req = { format: ".openapi.jsonc", settings: "s", content: "fifo" };
+	mkdirSync(cacheDir, { recursive: true });
+	// Opening a FIFO to read blocks until something writes to it: the mapper would hang.
+	execFileSync("mkfifo", [
+		join(cacheDir, `${keyFor("v1", req.format, req.settings, req.content)}.json`),
+	]);
+	const fresh: MappedSpec = { text: "export type ok = 1;\n", problems: [] };
+	expect(cache.getOrGenerate(req, () => fresh)).toEqual(fresh);
 });
 
 /** Creates a symbolic link, or reports that this host does not allow it (Windows without the privilege). */

@@ -24,7 +24,7 @@ describe("formatOf", () => {
 		expect(formatOf(fileName)).toBeUndefined();
 	});
 
-	it("emits module augmentation registration text without shadowing interface names", () => {
+	it("emits module augmentation registration text that looks up no name in the augmented module", () => {
 		const spec = formatOf("dir/billing.openapi.jsonc");
 		expect(spec).toBeDefined();
 		expect(
@@ -34,28 +34,13 @@ describe("formatOf", () => {
 				register: { module: "@acme/client", interface: "Specs" },
 			}),
 		).toBe(
-			`import type { paths as $paths, components as $components, operations as $operations } from "./billing.openapi.jsonc";
-declare module "@acme/client" {
+			`declare module "@acme/client" {
 interface Specs {
-"billing": { paths: $paths; components: $components; operations: $operations };
+"billing": { paths: import("./billing.openapi.jsonc").paths; components: import("./billing.openapi.jsonc").components; operations: import("./billing.openapi.jsonc").operations };
 }
 }
 `,
 		);
-		// Interface named `paths` or `$paths` must not shadow the imported type alias.
-		const pathsInterface = spec?.format.registrationText({
-			fileName: "dir/billing.openapi.jsonc",
-			name: spec.name,
-			register: { module: "@acme/client", interface: "paths" },
-		});
-		expect(pathsInterface).toContain('interface paths {\n"billing": { paths: $paths;');
-		const dollarPathsInterface = spec?.format.registrationText({
-			fileName: "dir/billing.openapi.jsonc",
-			name: spec.name,
-			register: { module: "@acme/client", interface: "$paths" },
-		});
-		expect(dollarPathsInterface).toContain("paths as $$paths");
-		expect(dollarPathsInterface).toContain('interface $paths {\n"billing": { paths: $$paths;');
 	});
 });
 

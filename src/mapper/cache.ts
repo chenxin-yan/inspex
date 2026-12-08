@@ -7,8 +7,9 @@
 // foreign or damaged entry is regenerated. The checksum does not protect against someone who can write to
 // the cache: they can rewrite it too.
 //
-// Symbolic links are never followed: if `node_modules`, `.cache`, the cache directory or an entry is a link,
-// the cache is not used.
+// Symbolic links are not followed: if `node_modules`, `.cache`, the cache directory or an entry is a link
+// when the cache looks, the cache is not used. The look and the read or write after it are separate calls
+// (Node has no `openat`), so this covers a link left in place, not one swapped in between them.
 
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -156,7 +157,8 @@ function parseProblem(value: unknown): SpecProblem | undefined {
 
 function readEntry(directory: string, key: CacheKey): MappedSpec | undefined {
 	const file = join(directory, `${key}.json`);
-	if (hasLinkInCachePath(directory) || isLink(file)) return undefined;
+	// A regular file only: a link is not followed, and opening a FIFO would block the mapper.
+	if (hasLinkInCachePath(directory) || !lstatSync(file).isFile()) return undefined;
 	const stored = readNoFollow(file);
 	const newline = stored.indexOf("\n");
 	if (newline < 0) return undefined;
@@ -200,13 +202,14 @@ function writeEntry(directory: string, key: CacheKey, spec: MappedSpec, limits: 
 	const file = join(directory, `${key}.json`);
 	if (hasLinkInCachePath(directory) || isLink(file)) return;
 	const payload = JSON.stringify({ text: spec.text ?? null, problems: spec.problems });
+	const stored = `${JSON.stringify({ key, checksum: sha256(payload) })}\n${payload}`;
+	// Pruning to fit an entry larger than the whole budget would evict every other entry, then this one.
+	if (Buffer.byteLength(stored) > limits.maxBytes) return;
 	// Written aside and renamed, so a concurrent compiler never reads half an entry. The temporary name is
 	// unpredictable and created exclusively, so nothing planted under it is followed or overwritten.
 	const temporary = `${file}.${randomBytes(8).toString("hex")}.tmp`;
 	try {
-		writeFileSync(temporary, `${JSON.stringify({ key, checksum: sha256(payload) })}\n${payload}`, {
-			flag: "wx",
-		});
+		writeFileSync(temporary, stored, { flag: "wx" });
 		renameSync(temporary, file);
 	} catch (error) {
 		rmSync(temporary, { force: true });

@@ -2,9 +2,9 @@
  * @module-tag windows
  * @module-tag macos
  */
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
@@ -67,15 +67,32 @@ describe("transform", () => {
 		const first = join(work, "a", "users.openapi.jsonc");
 		const firstResult = transform(first);
 		expect(firstResult.supplemental?.[0]?.text).toContain("declare module");
-		expect(firstResult.supplemental?.[0]?.text).toContain("paths as $paths");
+		expect(firstResult.supplemental?.[0]?.text).toContain('import("./users.openapi.jsonc").paths');
 		expect(firstResult.supplemental?.[0]?.diagnosticDirectives).toBeUndefined();
-		// Same file via non-canonical path is not a clash.
-		const sameNormalized = join(work, "a", ".", "users.openapi.jsonc");
+		// Same file via non-canonical path is not a clash (`join` would normalize the dot segment away).
+		const sameNormalized = `${join(work, "a")}${sep}.${sep}users.openapi.jsonc`;
+		expect(sameNormalized).not.toBe(first);
 		expect(transform(sameNormalized).supplemental?.[0]?.diagnosticDirectives).toBeUndefined();
 		// `first` does not exist on disk (renamed or deleted in an editor), so `second` takes the name.
 		const second = join(work, "b", "users.openapi.jsonc");
 		expect(transform(second).supplemental?.[0]?.text).toContain("declare module");
 		expect(transform(second).supplemental?.[0]?.diagnosticDirectives).toBeUndefined();
+	});
+
+	it("takes names that differ only in case for one file only where the volume does", () => {
+		const mapper = open({ register });
+		const lower = join(work, "case", "pets.openapi.jsonc");
+		const upper = join(work, "CASE", "pets.openapi.jsonc");
+		mkdirSync(join(work, "case"));
+		writeFileSync(lower, spec);
+		const oneFile = existsSync(upper);
+		if (!oneFile) {
+			mkdirSync(join(work, "CASE"));
+			writeFileSync(upper, spec);
+		}
+		mapper.transform({ fileName: lower, content: spec, projectHandle: "p" });
+		const result = mapper.transform({ fileName: upper, content: spec, projectHandle: "p" });
+		expect(result.supplemental?.[0]?.diagnosticDirectives === undefined).toBe(oneFile);
 	});
 
 	it("releases a registration when its file becomes unparseable", () => {

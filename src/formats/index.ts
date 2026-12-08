@@ -27,21 +27,12 @@ function openApiRegistrationText(params: {
 	name: string;
 	register: FormatRegistration;
 }): string {
-	const file = win32.basename(params.fileName);
-	// Alias imports away from `paths`/`components`/`operations` (and from `register.interface` itself)
-	// so `register: { interface: "paths" }` does not shadow the imported type with the augmented interface.
-	const alias = (base: string): string => {
-		let candidate = `$${base}`;
-		while (candidate === params.register.interface) candidate = `$${candidate}`;
-		return candidate;
-	};
-	const paths = alias("paths");
-	const components = alias("components");
-	const operations = alias("operations");
-	return `import type { paths as ${paths}, components as ${components}, operations as ${operations} } from ${JSON.stringify(`./${file}`)};
-declare module ${JSON.stringify(params.register.module)} {
+	// Import types, not imported names: inside the augmentation a name resolves to the augmented module's
+	// own export of that name first (or to `register.interface` itself), whatever the import is called.
+	const spec = `import(${JSON.stringify(`./${win32.basename(params.fileName)}`)})`;
+	return `declare module ${JSON.stringify(params.register.module)} {
 interface ${params.register.interface} {
-${JSON.stringify(params.name)}: { paths: ${paths}; components: ${components}; operations: ${operations} };
+${JSON.stringify(params.name)}: { paths: ${spec}.paths; components: ${spec}.components; operations: ${spec}.operations };
 }
 }
 `;

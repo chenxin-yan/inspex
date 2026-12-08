@@ -1,6 +1,6 @@
 // Answers the content mapper protocol's requests; src/server.ts connects it to stdio.
 
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 
 import { formatOf, unsupportedDocumentMessage } from "../formats/index.ts";
@@ -26,15 +26,20 @@ interface Project {
 	registered: Map<string, string>;
 }
 
-const caseInsensitiveFs = process.platform === "win32" || process.platform === "darwin";
-
-function normalizePath(fileName: string): string {
-	const resolved = resolve(fileName);
-	return caseInsensitiveFs ? resolved.toLowerCase() : resolved;
-}
-
+/** Whether two names are one file: the same path, or paths that differ only in case and reach one file. */
 function sameFile(a: string, b: string): boolean {
-	return normalizePath(a) === normalizePath(b);
+	const left = resolve(a);
+	const right = resolve(b);
+	if (left === right) return true;
+	if (left.toLowerCase() !== right.toLowerCase()) return false;
+	// Whether case matters is a property of the volume, not of the platform: ask the file system.
+	try {
+		const [x, y] = [statSync(left, { bigint: true }), statSync(right, { bigint: true })];
+		return x.dev === y.dev && x.ino === y.ino;
+	} catch {
+		// Not both on disk, so not known to be one file.
+		return false;
+	}
 }
 
 export class Mapper {
