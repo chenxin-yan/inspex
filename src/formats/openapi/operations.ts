@@ -35,6 +35,8 @@ interface ResolvedParameter {
 	readonly name: string;
 	readonly in: ParameterLocation;
 	readonly required: boolean;
+	/** The type of a `$ref` entry; an inline one is typed where it is emitted, by its place. */
+	readonly type: Type | undefined;
 }
 
 interface ResolvedLocatedParameter extends LocatedParameter {
@@ -59,12 +61,15 @@ export class OperationEmitter {
 
 	pathItem(item: Json, path: string, location: Location): Type {
 		const sharedEntries = locatedList(item.parameters, at(location, "parameters"));
-		const sharedResolved = this.#resolveParameters(sharedEntries);
-		const members = [this.#parametersMember(sharedResolved, `${path}/parameters`)];
+		const sharedByKey = new Map<string, ResolvedLocatedParameter>();
+		for (const entry of this.#resolveParameters(sharedEntries)) {
+			sharedByKey.set(`${entry.resolved.in}\0${entry.resolved.name}`, entry);
+		}
+		const members = [this.#parametersMember([...sharedByKey.values()], `${path}/parameters`)];
 		for (const method of methods) {
 			const operation = item[method];
 			const operationLocation = at(location, method);
-			if (!operation) {
+			if (operation === undefined) {
 				members.push(`${method}?: never;`);
 				continue;
 			}
@@ -72,7 +77,7 @@ export class OperationEmitter {
 				this.#ctx.report(
 					operationLocation,
 					ProblemCode.InvalidValue,
-					"Expected an operation object",
+					"Expected an operation object; left out",
 				);
 				members.push(`${method}?: never;`);
 				continue;
@@ -83,10 +88,7 @@ export class OperationEmitter {
 				type = this.#schema.refType(operation.$ref, at(operationLocation, "$ref"), "operation");
 			} else {
 				// An operation's parameter replaces the path item's one with the same name and location.
-				const merged = new Map<string, ResolvedLocatedParameter>();
-				for (const entry of sharedResolved) {
-					merged.set(`${entry.resolved.in}\0${entry.resolved.name}`, entry);
-				}
+				const merged = new Map(sharedByKey);
 				const opEntries = locatedList(operation.parameters, at(operationLocation, "parameters"));
 				for (const entry of this.#resolveParameters(opEntries)) {
 					merged.set(`${entry.resolved.in}\0${entry.resolved.name}`, entry);
@@ -119,7 +121,7 @@ export class OperationEmitter {
 	}
 
 	parameterType(parameter: Json, path: string, location: Location): Type {
-		return parameter.schema
+		return parameter.schema !== undefined
 			? this.#schema.schemaType(parameter.schema, path, at(location, "schema"))
 			: STRING;
 	}
@@ -174,7 +176,9 @@ export class OperationEmitter {
 	}
 
 	headerType(header: Json, path: string, location: Location): Type {
-		if (header.schema) return this.#schema.schemaType(header.schema, path, at(location, "schema"));
+		if (header.schema !== undefined) {
+			return this.#schema.schemaType(header.schema, path, at(location, "schema"));
+		}
 		if (header.content) {
 			const members = this.#contentMembers({
 				content: header.content,
@@ -229,12 +233,18 @@ export class OperationEmitter {
 	 */
 	#resolveParameter({ parameter, location }: LocatedParameter): ResolvedParameter | undefined {
 		let resolved = parameter;
+		let type: Type | undefined;
 		if (isObject(parameter) && "$ref" in parameter) {
 			resolved = resolveRefLoosely(this.#ctx.doc, parameter.$ref);
-			if (!isObject(resolved)) {
-				this.#schema.refType(parameter.$ref, at(location, "$ref"), "parameters");
-				return undefined;
-			}
+			// Typed here, not where it is emitted: an entry that a later one replaces is never emitted, and a
+			// $ref that cannot be used would go unreported.
+			type = this.#schema.refType(
+				parameter.$ref,
+				at(location, "$ref"),
+				"parameters",
+				isObject(resolved) ? "typed as unknown" : "left out",
+			);
+			if (!isObject(resolved)) return undefined;
 		}
 		if (!isObject(resolved)) {
 			this.#ctx.report(location, ProblemCode.InvalidValue, "Expected a parameter object; left out");
@@ -253,6 +263,7 @@ export class OperationEmitter {
 			name: resolved.name,
 			in: resolved.in,
 			required: !!resolved.required,
+			type,
 		};
 	}
 
@@ -260,18 +271,17 @@ export class OperationEmitter {
 		const groups = parameterLocations.map((where) => {
 			const members: string[] = [];
 			let allOptional = true;
-			for (const { parameter, location, resolved } of parameters) {
+			for (const { location, resolved } of parameters) {
 				if (resolved.in !== where) continue;
 				const optional = where !== "path" && !resolved.required;
 				allOptional &&= optional;
 				const type =
-					isObject(parameter) && "$ref" in parameter
-						? this.#schema.refType(parameter.$ref, at(location, "$ref"), "parameters")
-						: this.parameterType(
-								resolved.raw,
-								`${path}/parameters/${where}/${escapePointer(resolved.name)}`,
-								location,
-							);
+					resolved.type ??
+					this.parameterType(
+						resolved.raw,
+						`${path}/parameters/${where}/${escapePointer(resolved.name)}`,
+						location,
+					);
 				members.push(
 					`${jsDoc(resolved.raw)}${propertyKey(resolved.name)}${optional ? "?" : ""}: ${type.text};`,
 				);
@@ -303,9 +313,10 @@ export class OperationEmitter {
 			} else if (allowRef && "$ref" in media) {
 				type = this.#schema.schemaType(media, mediaPath, mediaLocation);
 			} else {
-				type = media.schema
-					? this.#schema.schemaType(media.schema, mediaPath, at(mediaLocation, "schema"))
-					: UNKNOWN;
+				type =
+					media.schema !== undefined
+						? this.#schema.schemaType(media.schema, mediaPath, at(mediaLocation, "schema"))
+						: UNKNOWN;
 			}
 			return `${jsDoc(media)}${propertyKey(mediaType)}: ${type.text};`;
 		});

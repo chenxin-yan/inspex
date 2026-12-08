@@ -136,8 +136,8 @@ describe("problems in specs", () => {
 				`src/broken.openapi.jsonc(11,91): error inspex4: Cannot resolve $ref "#/components/schemas/Missing"; typed as unknown (at #/paths/~1c/get/responses/200/content/application~1json/schema/$ref)`,
 				`src/broken.openapi.jsonc(12,91): error inspex5: External $ref "./other.json#/Thing" is not supported (inspex reads one file); typed as unknown (at #/paths/~1c/get/responses/201/content/application~1json/schema/$ref)`,
 				// Two unresolved parameters, each reported, and a path item that is not an object.
-				`src/broken.openapi.jsonc(18,30): error inspex4: Cannot resolve $ref "#/components/parameters/One"; typed as unknown (at #/paths/~1d/get/parameters/0/$ref)`,
-				`src/broken.openapi.jsonc(18,73): error inspex4: Cannot resolve $ref "#/components/parameters/Two"; typed as unknown (at #/paths/~1d/get/parameters/1/$ref)`,
+				`src/broken.openapi.jsonc(18,30): error inspex4: Cannot resolve $ref "#/components/parameters/One"; left out (at #/paths/~1d/get/parameters/0/$ref)`,
+				`src/broken.openapi.jsonc(18,73): error inspex4: Cannot resolve $ref "#/components/parameters/Two"; left out (at #/paths/~1d/get/parameters/1/$ref)`,
 				"src/broken.openapi.jsonc(22,11): error inspex6: Expected a path item object; left out (at #/paths/~1bad)",
 				`src/broken.openapi.jsonc(26,113): error inspex4: Cannot resolve $ref "#/components/examples/X"; typed as unknown (at #/components/schemas/Good/properties/bad/$ref)`,
 				"src/invalid.openapi.jsonc(3,31): error inspex1: Invalid JSONC: Expected ',' or '}'.",

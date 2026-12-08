@@ -51,11 +51,26 @@ import {
 export type RefPlace = "schema" | "operation" | Exclude<ComponentKind, "schemas">;
 
 const noKeys: Keys = new Set();
+const maxInlineExpansions = 10_000;
+
+export type RefOutcome = "typed as unknown" | "left out";
 
 export class SchemaEmitter {
 	readonly #ctx: Context;
 	readonly #inlining = new Set<PointerKey>();
 	readonly #componentKeys = new Map<string, Keys>();
+	readonly #pointerKeys = new Map<PointerKey, Keys>();
+	/**
+	 * Inlined schemas by pointer, with the number of expansions each took. Only those that met no cycle and
+	 * no limit: such a type depends on its pointer alone, not on where it was asked for.
+	 */
+	readonly #inlined = new Map<PointerKey, { type: Type; expansions: number }>();
+	/** Expansions under the outermost `$ref` being inlined; a reused one counts as many as it took. */
+	#inlineExpansions = 0;
+	/** How many expansions a cycle or the limit has cut short. */
+	#cutExpansions = 0;
+	/** How many key walks `seen` has cut short: a walk during which it grows is right only on its own path. */
+	#cutKeyWalks = 0;
 	#usesWithRequired = false;
 
 	constructor(ctx: Context) {
@@ -67,20 +82,23 @@ export class SchemaEmitter {
 	}
 
 	/** The referenced type, or `unknown` after reporting why it cannot be referenced. */
-	refType(value: unknown, location: Location, place: RefPlace): Type {
+	refType(
+		value: unknown,
+		location: Location,
+		place: RefPlace,
+		outcome: RefOutcome = "typed as unknown",
+	): Type {
 		if (typeof value !== "string") {
-			this.#ctx.report(
-				location,
-				ProblemCode.InvalidValue,
-				"$ref must be a string; typed as unknown",
-			);
+			this.#ctx.report(location, ProblemCode.InvalidValue, `$ref must be a string; ${outcome}`);
 			return UNKNOWN;
 		}
 		if (!value.startsWith("#/")) {
 			this.#ctx.report(
 				location,
 				ProblemCode.UnsupportedRef,
-				`External $ref "${value}" is not supported (inspex reads one file); typed as unknown`,
+				value.startsWith("#")
+					? `Unsupported local $ref "${value}" (expected a JSON Pointer starting with "#/"); ${outcome}`
+					: `External $ref "${value}" is not supported (inspex reads one file); ${outcome}`,
 			);
 			return UNKNOWN;
 		}
@@ -90,7 +108,7 @@ export class SchemaEmitter {
 			this.#ctx.report(
 				location,
 				ProblemCode.UnresolvableRef,
-				`Cannot resolve $ref "${value}"; typed as unknown`,
+				`Cannot resolve $ref "${value}"; ${outcome}`,
 			);
 			return UNKNOWN;
 		}
@@ -107,20 +125,43 @@ export class SchemaEmitter {
 		if (place === "schema" && !component && reachesSchema(this.#ctx.doc, pointer)) {
 			const key = toPointerKey(pointer);
 			if (this.#inlining.has(key)) {
+				this.#cutExpansions++;
 				this.#ctx.report(
 					location,
 					ProblemCode.RefCycle,
-					`$ref "${value}" points inside a schema to a schema that refers to itself; inspex cannot name it, so it is typed as unknown (move it to components.schemas to give it a type)`,
+					`$ref "${value}" points inside a schema to a schema that refers to itself; inspex cannot name it, so it is ${outcome} (move it to components.schemas to give it a type)`,
 				);
 				return UNKNOWN;
 			}
+			// The limit is on what one $ref expands into (the size of its type), not on how many a document has.
+			if (!this.#inlining.size) this.#inlineExpansions = 0;
+			const inlined = this.#inlined.get(key);
+			if (this.#inlineExpansions + (inlined?.expansions ?? 1) > maxInlineExpansions) {
+				this.#cutExpansions++;
+				this.#ctx.report(
+					location,
+					ProblemCode.UnsupportedRef,
+					`$ref "${value}" exceeded the inline expansion limit; ${outcome} (move shared sub-schemas to components.schemas)`,
+				);
+				return UNKNOWN;
+			}
+			if (inlined) {
+				this.#inlineExpansions += inlined.expansions;
+				return inlined.type;
+			}
+			const before = this.#inlineExpansions++;
+			const cut = this.#cutExpansions;
 			this.#inlining.add(key);
 			try {
-				return this.schemaType(
+				const type = this.schemaType(
 					target,
 					`#/${pointer.map(escapePointer).join("/")}`,
 					at(undefined, ...pointer),
 				);
+				if (cut === this.#cutExpansions) {
+					this.#inlined.set(key, { type, expansions: this.#inlineExpansions - before });
+				}
+				return type;
 			} finally {
 				this.#inlining.delete(key);
 			}
@@ -129,17 +170,17 @@ export class SchemaEmitter {
 			location,
 			ProblemCode.UnsupportedRef,
 			place === "schema"
-				? `$ref "${value}" does not point to a schema; typed as unknown`
+				? `$ref "${value}" does not point to a schema; ${outcome}`
 				: place === "operation"
-					? `An operation cannot be a $ref ("${value}"); typed as unknown`
-					: `$ref "${value}" must point to #/components/${place}/<name> here; typed as unknown`,
+					? `An operation cannot be a $ref ("${value}"); ${outcome}`
+					: `$ref "${value}" must point to #/components/${place}/<name> here; ${outcome}`,
 		);
 		return UNKNOWN;
 	}
 
 	schemaType(schema: unknown, path: string, location: Location): Type {
 		if (schema === true) return UNKNOWN;
-		if (!schema) return NEVER;
+		if (schema === false) return NEVER;
 		if (!isObject(schema)) {
 			this.#ctx.report(
 				location,
@@ -164,14 +205,14 @@ export class SchemaEmitter {
 			const allOfType = allOf.length ? intersection(allOf) : undefined;
 			final = intersection([...(core ? [core] : []), ...(allOfType ? [allOfType] : [])]);
 		}
-		const unionItems = (key: "anyOf" | "oneOf", items: unknown): Type[] =>
+		const unionItems = (key: "anyOf" | "oneOf" | "enum", items: unknown): Type[] =>
 			isArray(items)
 				? items.map((item, i) => this.schemaType(item, `${path}/${key}/${i}`, at(location, key, i)))
 				: [];
 		const anyOf = unionItems("anyOf", schema.anyOf);
 		if (anyOf.length) final = union([...(final ? [final] : []), ...anyOf]);
 		const oneOf = unionItems(
-			"oneOf",
+			schema.oneOf ? "oneOf" : "enum",
 			schema.oneOf || (schema.type === "object" && schema.enum) || [],
 		);
 		if (oneOf.length) {
@@ -195,6 +236,8 @@ export class SchemaEmitter {
 				type = this.schemaType(item, path, itemLocation);
 				const resolved = resolveRefLoosely(this.#ctx.doc, item.$ref);
 				if (
+					// A $ref that fell back to `unknown` has no keys to promote.
+					type !== UNKNOWN &&
 					isObject(resolved) &&
 					"properties" in resolved &&
 					!(
@@ -232,7 +275,8 @@ export class SchemaEmitter {
 	}
 
 	#schemaCore(schema: Json, path: string, location: Location): Type | undefined {
-		const { type } = schema;
+		// A type array of one is that type, spelled differently.
+		const type = isArray(schema.type) && schema.type.length === 1 ? schema.type[0] : schema.type;
 		if (type) {
 			if (type === "null") return NULL;
 			if (type === "string") return STRING;
@@ -241,6 +285,16 @@ export class SchemaEmitter {
 			if (type === "array") return this.#arrayType(schema, path, location);
 			if (isArray(type)) {
 				const oneOf = isArray(schema.oneOf) ? schema.oneOf : undefined;
+				// What an object with no shape of its own adds to the union: any object where allOf or oneOf then
+				// narrow it (a record would add an index signature to them); nothing beside `anyOf`, whose members
+				// are the alternatives (a record beside them admits `{}`); a record on its own.
+				const shapeless =
+					schema.allOf || schema.oneOf
+						? atom("object")
+						: schema.anyOf
+							? undefined
+							: atom("Record<string, unknown>");
+				let dropped = false;
 				const members: Type[] = [];
 				for (const t of type) {
 					if (
@@ -251,21 +305,21 @@ export class SchemaEmitter {
 					) {
 						continue;
 					}
-					members.push(
+					// The core alone: `schemaType` applies allOf, anyOf and oneOf once, to the union of the types.
+					const member =
 						t === "null" || t === null
 							? NULL
-							: this.schemaType(
-									{ ...schema, type: t, ...(oneOf && { oneOf: undefined }) },
-									path,
-									location,
-								),
-					);
+							: (this.#schemaCore({ ...schema, type: t }, path, location) ?? shapeless);
+					if (member) members.push(member);
+					else dropped = true;
 				}
-				return union(members);
+				return dropped && !members.length ? undefined : union(members);
 			}
 		}
 
 		const members: string[] = [];
+		const properties = isObject(schema.properties) ? schema.properties : {};
+		const required = new Set<unknown>(isArray(schema.required) ? schema.required : []);
 		if ((schema.allOf || schema.anyOf) && !schema.discriminator) {
 			// As upstream, a schema is tagged only where it is emitted under its own pointer (a component, a
 			// `$defs` entry): the `path` of an inline schema (`items`, a property) is its parent's, whose name
@@ -275,17 +329,24 @@ export class SchemaEmitter {
 				path === formatPointer(pointer) &&
 				!this.#ctx.analysis.isDiscriminatorHandledLocation(location) &&
 				this.#ctx.analysis.discriminatorAtLocation(location);
-			if (discriminator) members.push(discriminatorProperty(discriminator, pointer));
+			if (discriminator) {
+				// A schema that declares the property says itself what its tag is. Upstream emits both members,
+				// which does not compile.
+				if (Object.hasOwn(properties, discriminator.propertyName)) {
+					required.add(discriminator.propertyName);
+				} else {
+					members.push(discriminatorProperty(discriminator, pointer));
+				}
+			}
 		}
-		const properties = isObject(schema.properties) ? schema.properties : {};
 		const additional = schema.additionalProperties;
 		const patterns = isObject(schema.patternProperties) ? schema.patternProperties : undefined;
-		if (
-			!(Object.keys(properties).length || additional || schema.patternProperties || schema.$defs)
-		) {
+		const hasAdditional = additional === true || isObject(additional);
+		const hasPatterns = patterns !== undefined && Object.keys(patterns).length > 0;
+		const hasDefs = isObject(schema.$defs) && Object.keys(schema.$defs).length > 0;
+		if (!(Object.keys(properties).length || hasAdditional || hasPatterns || hasDefs)) {
 			return members.length ? objectType(members) : undefined;
 		}
-		const required = isArray(schema.required) ? schema.required : [];
 		for (const [name, value] of Object.entries(properties)) {
 			const propertyLocation = at(location, "properties", name);
 			if (!isObject(value) && typeof value !== "boolean") {
@@ -298,7 +359,7 @@ export class SchemaEmitter {
 			const hasDefault = isObject(value) && value.default !== undefined;
 			// Upstream's default `defaultNonNullable`: a property with a default is present in responses.
 			const optional = !(
-				required.includes(name) ||
+				required.has(name) ||
 				(hasDefault &&
 					!path.includes("parameters") &&
 					!path.includes("requestBody") &&
@@ -364,22 +425,25 @@ export class SchemaEmitter {
 
 	#arrayType(schema: Json, path: string, location: Location): Type {
 		const prefixItems = schema.prefixItems ?? (isArray(schema.items) ? schema.items : undefined);
-		let item = UNKNOWN;
 		if (isArray(prefixItems)) {
 			const key = schema.prefixItems ? "prefixItems" : "items";
 			const members = prefixItems.map(
 				(p, i) => this.schemaType(p, path, at(location, key, i)).text,
 			);
-			item = { text: `[${members.join(", ")}]`, kind: "tuple" };
-		} else if (schema.items) {
-			const items = this.schemaType(schema.items, path, at(location, "items"));
-			item = isObject(schema.items) && schema.items.type === "array" ? arrayOf(items) : items;
+			return { text: `[${members.join(", ")}]`, kind: "tuple" };
 		}
-		return item.kind === "tuple" || item.kind === "array" ? item : arrayOf(item);
+		if (schema.items !== undefined) {
+			return arrayOf(this.schemaType(schema.items, path, at(location, "items")));
+		}
+		return arrayOf(UNKNOWN);
 	}
 
 	#emittedKeys(schema: unknown, seen: Set<unknown>): Keys {
-		if (!isObject(schema) || seen.has(schema)) return noKeys;
+		if (!isObject(schema)) return noKeys;
+		if (seen.has(schema)) {
+			this.#cutKeyWalks++;
+			return noKeys;
+		}
 		seen.add(schema);
 		try {
 			if ("$ref" in schema) {
@@ -397,12 +461,19 @@ export class SchemaEmitter {
 						(isObject(schemas) && Object.hasOwn(schemas, component.name)
 							? schemas[component.name]
 							: undefined);
+					const cut = this.#cutKeyWalks;
 					const keys = this.#emittedKeys(target, seen);
-					this.#componentKeys.set(component.name, keys);
+					if (cut === this.#cutKeyWalks) this.#componentKeys.set(component.name, keys);
 					return keys;
 				}
 				if (pointer && !component && reachesSchema(this.#ctx.doc, pointer)) {
-					return this.#emittedKeys(resolvePointer(this.#ctx.doc, pointer), seen);
+					const key = toPointerKey(pointer);
+					const cached = this.#pointerKeys.get(key);
+					if (cached) return cached;
+					const cut = this.#cutKeyWalks;
+					const keys = this.#emittedKeys(resolvePointer(this.#ctx.doc, pointer), seen);
+					if (cut === this.#cutKeyWalks) this.#pointerKeys.set(key, keys);
+					return keys;
 				}
 				return noKeys;
 			}
@@ -466,14 +537,15 @@ function coreKeys(schema: Json): Keys | undefined {
 	// promotion of that property alone is left out too (the discriminator's own patch makes it required).
 	const keys = new Set<string>();
 	const properties = isObject(schema.properties) ? Object.keys(schema.properties) : [];
-	if (
-		!(properties.length || schema.additionalProperties || schema.patternProperties || schema.$defs)
-	) {
-		return undefined;
-	}
-	if (schema.additionalProperties || isObject(schema.patternProperties)) return "all";
+	const hasIndexSignature =
+		schema.additionalProperties === true ||
+		isObject(schema.additionalProperties) ||
+		(isObject(schema.patternProperties) && Object.keys(schema.patternProperties).length > 0);
+	const hasDefs = isObject(schema.$defs) && Object.keys(schema.$defs).length > 0;
+	if (!(properties.length || hasIndexSignature || hasDefs)) return undefined;
+	if (hasIndexSignature) return "all";
 	for (const key of properties) keys.add(key);
-	if (isObject(schema.$defs) && Object.keys(schema.$defs).length) keys.add("$defs");
+	if (hasDefs) keys.add("$defs");
 	return keys;
 }
 

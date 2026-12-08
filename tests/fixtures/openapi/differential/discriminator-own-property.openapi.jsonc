@@ -1,0 +1,22 @@
+// A schema that extends a discriminated base and declares the discriminator property itself. Upstream adds
+// the inferred tag beside the declared property: two members named `kind`, which does not compile. inspex
+// keeps the declared one, required.
+{
+	"openapi": "3.1.0",
+	"info": { "title": "discriminator own property", "version": "1" },
+	"paths": {},
+	"components": {
+		"schemas": {
+			"Pet": {
+				"type": "object",
+				"required": ["kind"],
+				"properties": { "kind": { "type": "string" } },
+				"discriminator": { "propertyName": "kind" }
+			},
+			"Cat": {
+				"allOf": [{ "$ref": "#/components/schemas/Pet" }],
+				"properties": { "kind": { "const": "cat" }, "purr": { "type": "boolean" } }
+			}
+		}
+	}
+}

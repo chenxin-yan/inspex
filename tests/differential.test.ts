@@ -198,6 +198,64 @@ export const fromBase: Same<S["FromBase"], { x: string }> = true;`,
 		upstreamCompiles: false,
 		ours: 'export const ext: Same<ours.components["schemas"]["Ext"], ours.components["schemas"]["Base"]> = true;',
 	},
+	"discriminator-own-property": {
+		why: "upstream adds the inferred tag beside the discriminator property the schema declares itself: two members of one name, which does not compile; inspex keeps the declared one, required",
+		upstream: ({ text }) =>
+			expect(text).toContain('Cat: { kind: "Cat"; kind?: "cat"; purr?: boolean; }'),
+		upstreamCompiles: false,
+		ours: `
+type Cat = ours.components["schemas"]["Cat"];
+export const kind: Same<Cat["kind"], "cat"> = true;
+export const cat: Cat = { kind: "cat", purr: true };
+// @ts-expect-error the tag is required
+export const untagged: Cat = {};`,
+	},
+	"discriminator-after-ref": {
+		why: "upstream stops at the first allOf $ref when looking for a discriminated base: the base's property is omitted and nothing replaces it; inspex looks at every member and tags the schema",
+		upstream: ({ text }) =>
+			expect(text).toContain(
+				'Cat: components["schemas"]["Named"] & Omit<components["schemas"]["Pet"], "kind">;',
+			),
+		upstreamCompiles: true,
+		ours: `
+type Cat = ours.components["schemas"]["Cat"];
+export const kind: Same<Cat["kind"], "Cat"> = true;
+// @ts-expect-error the tag is required
+export const untagged: Cat = { name: "x" };`,
+	},
+	"array-items": {
+		why: "upstream reads `items: false` as no items keyword (`unknown[]`) and emits a tuple constant in `items` as the tuple itself, not as an array of it",
+		upstream: ({ text }) => {
+			expect(text).toContain("Empty: unknown[];");
+			expect(text).toContain("Pairs: [ 1, 2 ];");
+		},
+		upstreamCompiles: true,
+		ours: `
+export const empty: Same<ours.components["schemas"]["Empty"], never[]> = true;
+export const pairs: Same<ours.components["schemas"]["Pairs"], [1, 2][]> = true;`,
+	},
+	"false-schema": {
+		why: "upstream reads `schema: false` on a parameter, a header and a media type as no schema (`string`, `unknown`, `unknown`); nothing is valid there, so inspex types them `never`",
+		upstream: ({ text }) => {
+			expect(text).toContain("query?: { q?: string; };");
+			expect(text).toContain('"X-Never"?: unknown;');
+			expect(text).toContain('"application/json": unknown;');
+		},
+		upstreamCompiles: true,
+		ours: `
+type Get = ours.operations["getX"];
+export const query: Same<NonNullable<Get["parameters"]["query"]>, { q?: never }> = true;
+export const header: Same<Get["responses"][200]["headers"]["X-Never"], undefined> = true;
+export const body: Same<Get["responses"][200]["content"]["application/json"], never> = true;`,
+	},
+	"duplicate-parameters": {
+		why: "upstream emits both of two parameters with one name and location: two members of one name, which does not compile; inspex keeps the last",
+		upstream: ({ text }) => expect(text).toContain("query: { q?: string; q: number; };"),
+		upstreamCompiles: false,
+		ours: `
+export const query: Same<ours.paths["/x"]["parameters"]["query"], { q: number }> = true;
+export const operation: Same<ours.operations["getX"]["parameters"]["query"], { q: number }> = true;`,
+	},
 };
 
 /**
