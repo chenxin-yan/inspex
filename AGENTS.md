@@ -9,7 +9,7 @@ src/formats/openapi/      index (entry, assembly) -> operations -> schema -> ref
 tests/fixtures/openapi/   compiler fixtures
 ```
 
-Imports point one way (`src/imports.test.ts` checks it): `formats/` never imports `mapper/`; `mapper/` reaches a format only through `formats/index.ts`; in `formats/openapi/`, `analysis.ts` uses only `context.ts` and `refs.ts`, and `refs.ts` never imports `schema.ts`.
+Imports point one way (`src/imports.test.ts` checks it): `formats/` never imports `mapper/`; `mapper/` reaches a format only through `formats/index.ts`; in `formats/openapi/`, `analysis.ts` imports no sibling but `context.ts` and `refs.ts`, and `refs.ts` never imports `schema.ts`.
 
 ## Tests
 

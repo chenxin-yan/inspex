@@ -31,17 +31,14 @@ function quoteWindowsArg(arg) {
  */
 function runCommand(args, allowFailure = false) {
 	const [command = "", ...rest] = args;
-	const isWindows = process.platform === "win32";
-	// shell: npm and pnpm are .cmd shims on Windows.
-	const { status, signal, error, stdout, stderr } = spawnSync(
-		command,
-		isWindows ? rest.map(quoteWindowsArg) : rest,
-		{
-			cwd: ROOT_DIR,
-			encoding: "utf8",
-			shell: isWindows,
-		},
-	);
+	/** @type {{ cwd: string; encoding: "utf8" }} */
+	const options = { cwd: ROOT_DIR, encoding: "utf8" };
+	// npm and pnpm are .cmd shims on Windows, which only a shell runs. It gets one command line, quoted
+	// here: an argument list with a shell is joined unquoted, and Node warns against it (DEP0190).
+	const { status, signal, error, stdout, stderr } =
+		process.platform === "win32"
+			? spawnSync([command, ...rest.map(quoteWindowsArg)].join(" "), { ...options, shell: true })
+			: spawnSync(command, rest, options);
 	if (error) {
 		throw new Error(`${args.join(" ")} failed to start: ${error.message}`);
 	}
