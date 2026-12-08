@@ -6,7 +6,7 @@
 // and in docs/reference.md. Upstream quirks that do not make types wrong (the `path` strings below, discriminator
 // patching) are mirrored on purpose.
 
-import { locateJsonPointers, parseJsonc, pointerKey } from "../../jsonc.ts";
+import { locateJsonPointers, parseJsonc } from "../../jsonc.ts";
 import { type MappedSpec, ProblemCode } from "../../problems.ts";
 import { analyzeRefCycles, scanDiscriminators } from "./analysis.ts";
 import {
@@ -179,18 +179,18 @@ function componentType(
 
 /** A `.openapi.jsonc` file: JSONC text in, declarations and located problems out. */
 export function mapOpenApiJsonc(content: string, options: GenerateOptions): MappedSpec {
-	const parsed = parseJsonc(content);
-	if (!parsed.ok) {
-		const { message, start, length } = parsed.error;
-		return {
-			text: undefined,
-			problems: [
-				{ start, length, code: ProblemCode.InvalidSyntax, message: `Invalid JSONC: ${message}` },
-			],
-		};
-	}
 	let result;
 	try {
+		const parsed = parseJsonc(content);
+		if (!parsed.ok) {
+			const { message, start, length } = parsed.error;
+			return {
+				text: undefined,
+				problems: [
+					{ start, length, code: ProblemCode.InvalidSyntax, message: `Invalid JSONC: ${message}` },
+				],
+			};
+		}
 		result = generateOpenApiTypes(parsed.value, options);
 	} catch (error) {
 		const message = `inspex failed to type this spec: ${error instanceof Error ? error.message : String(error)}`;
@@ -205,8 +205,8 @@ export function mapOpenApiJsonc(content: string, options: GenerateOptions): Mapp
 		content,
 		result.problems.map((p) => p.pointer),
 	);
-	const problems = result.problems.map(({ pointer, message, code }) => {
-		const range = ranges.get(pointerKey(pointer)) ?? { start: 0, length: 0 };
+	const problems = result.problems.map(({ message, code }, index) => {
+		const range = ranges[index] ?? { start: 0, length: 0 };
 		// Underline an object or array by its opening bracket, not its whole extent.
 		const bracket = /[[{]/.test(content.charAt(range.start));
 		return { start: range.start, length: bracket ? 1 : range.length, message, code };
