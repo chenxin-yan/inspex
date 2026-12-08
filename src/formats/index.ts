@@ -22,27 +22,22 @@ export interface Format {
 	}): string;
 }
 
-function openApiRegistrationText(params: {
-	fileName: string;
-	name: string;
-	register: FormatRegistration;
-}): string {
-	// Import types, not imported names: inside the augmentation a name resolves to the augmented module's
-	// own export of that name first (or to `register.interface` itself), whatever the import is called.
-	const spec = `import(${JSON.stringify(`./${win32.basename(params.fileName)}`)})`;
-	return `declare module ${JSON.stringify(params.register.module)} {
-interface ${params.register.interface} {
-${JSON.stringify(params.name)}: { paths: ${spec}.paths; components: ${spec}.components; operations: ${spec}.operations };
-}
-}
-`;
-}
-
 const formats: readonly Format[] = [
 	{
 		suffix: ".openapi.jsonc",
 		map: mapOpenApiJsonc,
-		registrationText: openApiRegistrationText,
+		registrationText({ fileName, name, register }) {
+			// Import types, not imported names: inside the augmentation a name resolves to the augmented
+			// module's own export of that name first (or to `register.interface` itself), whatever the
+			// import is called.
+			const spec = `import(${JSON.stringify(`./${win32.basename(fileName)}`)})`;
+			return `declare module ${JSON.stringify(register.module)} {
+interface ${register.interface} {
+${JSON.stringify(name)}: { paths: ${spec}.paths; components: ${spec}.components; operations: ${spec}.operations };
+}
+}
+`;
+		},
 	},
 ];
 

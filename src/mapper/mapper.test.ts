@@ -65,6 +65,9 @@ describe("transform", () => {
 		const transform = (fileName: string) =>
 			mapper.transform({ fileName, content: spec, projectHandle: "p" });
 		const first = join(work, "a", "users.openapi.jsonc");
+		// On disk: a registered file that is gone is replaced whatever the other one is called.
+		mkdirSync(join(work, "a"));
+		writeFileSync(first, spec);
 		const firstResult = transform(first);
 		expect(firstResult.supplemental?.[0]?.text).toContain("declare module");
 		expect(firstResult.supplemental?.[0]?.text).toContain('import("./users.openapi.jsonc").paths');
@@ -73,7 +76,8 @@ describe("transform", () => {
 		const sameNormalized = `${join(work, "a")}${sep}.${sep}users.openapi.jsonc`;
 		expect(sameNormalized).not.toBe(first);
 		expect(transform(sameNormalized).supplemental?.[0]?.diagnosticDirectives).toBeUndefined();
-		// `first` does not exist on disk (renamed or deleted in an editor), so `second` takes the name.
+		// `first` is gone from disk (renamed or deleted in an editor), so `second` takes the name.
+		rmSync(first);
 		const second = join(work, "b", "users.openapi.jsonc");
 		expect(transform(second).supplemental?.[0]?.text).toContain("declare module");
 		expect(transform(second).supplemental?.[0]?.diagnosticDirectives).toBeUndefined();

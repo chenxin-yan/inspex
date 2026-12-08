@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -259,11 +260,31 @@ it("regenerates an entry that is not a regular file, without opening it", ({ ski
 	const req = { format: ".openapi.jsonc", settings: "s", content: "fifo" };
 	mkdirSync(cacheDir, { recursive: true });
 	// Opening a FIFO to read blocks until something writes to it: the mapper would hang.
-	execFileSync("mkfifo", [
-		join(cacheDir, `${keyFor("v1", req.format, req.settings, req.content)}.json`),
-	]);
+	const entry = join(cacheDir, `${keyFor("v1", req.format, req.settings, req.content)}.json`);
+	execFileSync("mkfifo", [entry]);
 	const fresh: MappedSpec = { text: "export type ok = 1;\n", problems: [] };
 	expect(cache.getOrGenerate(req, () => fresh)).toEqual(fresh);
+	// Left as it is, like a link: the write does not replace it either.
+	expect(lstatSync(entry).isFIFO()).toBe(true);
+});
+
+it("removes a temporary file a dead writer left, and nothing it did not write", () => {
+	const { configFileName, cacheDir } = makeProject();
+	mkdirSync(cacheDir, { recursive: true });
+	const abandoned = `${"0".repeat(64)}.json.${"a".repeat(16)}.tmp`;
+	const live = `${"0".repeat(64)}.json.${"b".repeat(16)}.tmp`;
+	for (const name of [abandoned, live, "notes.json"]) writeFileSync(join(cacheDir, name), "x");
+	const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+	utimesSync(join(cacheDir, abandoned), old, old);
+	// Older than the entry about to be written: the first to go if it counted as one.
+	utimesSync(join(cacheDir, "notes.json"), old, old);
+
+	const cache = createProjectCache({ configFileName, codeIdentity: "v1", maxEntries: 1 });
+	const req = { format: ".openapi.jsonc", settings: "s", content: "1" };
+	cache.getOrGenerate(req, () => ({ text: "", problems: [] }));
+	expect(readdirSync(cacheDir).toSorted()).toEqual(
+		[`${keyFor("v1", req.format, req.settings, req.content)}.json`, live, "notes.json"].toSorted(),
+	);
 });
 
 /** Creates a symbolic link, or reports that this host does not allow it (Windows without the privilege). */

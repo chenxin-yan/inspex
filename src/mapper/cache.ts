@@ -29,9 +29,6 @@ import { dirname, join } from "node:path";
 import { isProblemCode, type MappedSpec, type SpecProblem } from "../problems.ts";
 import { isRecord } from "./options.ts";
 
-declare const cacheKeyBrand: unique symbol;
-type CacheKey = string & { readonly [cacheKeyBrand]: true };
-
 const defaultMaxEntries = 200;
 const defaultMaxBytes = 128 * 1024 * 1024;
 
@@ -76,23 +73,24 @@ export function createProjectCache(params: {
 	};
 }
 
-function asCacheKey(hex: string): hex is CacheKey {
-	return /^[0-9a-f]{64}$/.test(hex);
-}
-
 function computeKey(
 	codeIdentity: string,
 	format: string,
 	settings: string,
 	content: string,
-): CacheKey {
-	const hex = createHash("sha256")
+): string {
+	return createHash("sha256")
 		.update(`${codeIdentity}\0${format}\0${settings}\0`)
 		.update(content)
 		.digest("hex");
-	if (!asCacheKey(hex)) throw new Error("Unreachable: invalid sha256 hex digest");
-	return hex;
 }
+
+// What a writer leaves in the directory: `<key>.json`, written as `<key>.json.<random>.tmp` and renamed.
+// Nothing else there is the cache's to count or remove.
+const entryName = /^[0-9a-f]{64}\.json$/;
+const temporaryName = /^[0-9a-f]{64}\.json\.[0-9a-f]{16}\.tmp$/;
+/** Past this age a temporary file belongs to a writer that died; a live one renames it within moments. */
+const abandonedTemporaryMs = 60 * 60 * 1000;
 
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
@@ -119,7 +117,7 @@ function hasLinkInCachePath(directory: string): boolean {
  * The cache can never fail or change a transform: anything that goes wrong while reading, checking or
  * parsing an entry is a miss, and the next write replaces the entry.
  */
-function readCache(directory: string, key: CacheKey): MappedSpec | undefined {
+function readCache(directory: string, key: string): MappedSpec | undefined {
 	try {
 		return readEntry(directory, key);
 	} catch {
@@ -155,7 +153,7 @@ function parseProblem(value: unknown): SpecProblem | undefined {
 	return { start, length, message, code };
 }
 
-function readEntry(directory: string, key: CacheKey): MappedSpec | undefined {
+function readEntry(directory: string, key: string): MappedSpec | undefined {
 	const file = join(directory, `${key}.json`);
 	// A regular file only: a link is not followed, and opening a FIFO would block the mapper.
 	if (hasLinkInCachePath(directory) || !lstatSync(file).isFile()) return undefined;
@@ -190,17 +188,19 @@ function readEntry(directory: string, key: CacheKey): MappedSpec | undefined {
 }
 
 /** The cache can never fail a transform: anything that goes wrong while writing or cleaning up is ignored. */
-function writeCache(directory: string, key: CacheKey, spec: MappedSpec, limits: CacheLimits): void {
+function writeCache(directory: string, key: string, spec: MappedSpec, limits: CacheLimits): void {
 	try {
 		writeEntry(directory, key, spec, limits);
 	} catch {}
 }
 
-function writeEntry(directory: string, key: CacheKey, spec: MappedSpec, limits: CacheLimits): void {
+function writeEntry(directory: string, key: string, spec: MappedSpec, limits: CacheLimits): void {
 	if (hasLinkInCachePath(directory)) return;
 	mkdirSync(directory, { recursive: true });
 	const file = join(directory, `${key}.json`);
-	if (hasLinkInCachePath(directory) || isLink(file)) return;
+	if (hasLinkInCachePath(directory)) return;
+	// As for reading: an entry that is anything but a regular file (a link, a FIFO) is left as it is.
+	if (lstatSync(file, { throwIfNoEntry: false })?.isFile() === false) return;
 	const payload = JSON.stringify({ text: spec.text ?? null, problems: spec.problems });
 	const stored = `${JSON.stringify({ key, checksum: sha256(payload) })}\n${payload}`;
 	// Pruning to fit an entry larger than the whole budget would evict every other entry, then this one.
@@ -221,12 +221,19 @@ function writeEntry(directory: string, key: CacheKey, spec: MappedSpec, limits: 
 function pruneEntries(directory: string, limits: CacheLimits): void {
 	const files: { path: string; size: number; mtimeMs: number }[] = [];
 	let totalBytes = 0;
+	const abandonedBefore = Date.now() - abandonedTemporaryMs;
 	for (const name of readdirSync(directory)) {
-		if (!name.endsWith(".json")) continue;
+		const temporary = temporaryName.test(name);
+		if (!temporary && !entryName.test(name)) continue;
 		const path = join(directory, name);
 		try {
 			const stat = lstatSync(path);
 			if (!stat.isFile()) continue;
+			if (temporary) {
+				// Never renamed, so never an entry: it would stay, uncounted, for good.
+				if (stat.mtimeMs < abandonedBefore) rmSync(path, { force: true });
+				continue;
+			}
 			files.push({ path, size: stat.size, mtimeMs: stat.mtimeMs });
 			totalBytes += stat.size;
 		} catch {}
