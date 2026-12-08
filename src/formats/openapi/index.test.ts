@@ -755,4 +755,66 @@ describe("correctness and edge cases", () => {
 		// Empty patternProperties does not promote nonexistent keys with WithRequired.
 		expect(text).not.toContain("WithRequired");
 	});
+
+	it("composes the object member of a 3.1 type array once, tagged and without a record beside anyOf", () => {
+		const { text, problems } = generateOpenApiTypes(
+			doc({
+				components: {
+					schemas: {
+						Base: { type: "object", required: ["id"], properties: { id: { type: "string" } } },
+						OnlyAnyOf: { type: ["object"], anyOf: [{ $ref: "#/components/schemas/Base" }] },
+						NullableAnyOf: {
+							type: ["object", "null"],
+							anyOf: [{ $ref: "#/components/schemas/Base" }],
+						},
+						Pet: {
+							type: "object",
+							required: ["kind"],
+							properties: { kind: { type: "string" } },
+							discriminator: { propertyName: "kind" },
+						},
+						Cat: {
+							type: ["object"],
+							properties: { purr: { type: "boolean" } },
+							allOf: [{ $ref: "#/components/schemas/Pet" }],
+						},
+					},
+				},
+			}),
+		);
+		expect(problems).toEqual([]);
+		const types = schemaTypes(text);
+		expect(types.get("OnlyAnyOf")).toBe('components["schemas"]["Base"]');
+		expect(types.get("NullableAnyOf")).toBe('null | components["schemas"]["Base"]');
+		expect(text).toContain(
+			'kind: "Cat";\npurr?: boolean;\n} & Omit<components["schemas"]["Pet"], "kind">',
+		);
+	});
+
+	it("does not promote required keys on a $ref that fell back to unknown", () => {
+		const node = "#/components/schemas/Holder/properties/node";
+		const { text, problems } = generateOpenApiTypes(
+			doc({
+				components: {
+					schemas: {
+						Holder: {
+							type: "object",
+							properties: {
+								node: {
+									type: "object",
+									properties: {
+										id: { type: "string" },
+										next: { required: ["id"], allOf: [{ $ref: node }] },
+									},
+								},
+							},
+						},
+					},
+				},
+			}),
+		);
+		expect(problems.map((p) => p.code)).toEqual([ProblemCode.RefCycle]);
+		// `WithRequired<unknown, "id">` does not compile: `keyof unknown` is `never`.
+		expect(text).not.toContain("WithRequired<unknown");
+	});
 });

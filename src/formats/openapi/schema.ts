@@ -212,6 +212,8 @@ export class SchemaEmitter {
 				type = this.schemaType(item, path, itemLocation);
 				const resolved = resolveRefLoosely(this.#ctx.doc, item.$ref);
 				if (
+					// A $ref that fell back to `unknown` has no keys to promote.
+					type !== UNKNOWN &&
 					isObject(resolved) &&
 					"properties" in resolved &&
 					!(
@@ -258,6 +260,10 @@ export class SchemaEmitter {
 			if (type === "array") return this.#arrayType(schema, path, location);
 			if (isArray(type)) {
 				const oneOf = isArray(schema.oneOf) ? schema.oneOf : undefined;
+				// An object with no shape of its own is one of its `anyOf` members: a record beside them admits `{}`.
+				const shapeless =
+					schema.anyOf && !schema.allOf ? undefined : atom("Record<string, unknown>");
+				let dropped = false;
 				const members: Type[] = [];
 				for (const t of type) {
 					if (
@@ -268,23 +274,15 @@ export class SchemaEmitter {
 					) {
 						continue;
 					}
-					members.push(
+					// The core alone: `schemaType` applies allOf, anyOf and oneOf once, to the union of the types.
+					const member =
 						t === "null" || t === null
 							? NULL
-							: this.schemaType(
-									{
-										...schema,
-										type: t,
-										allOf: undefined,
-										anyOf: undefined,
-										oneOf: undefined,
-									},
-									path,
-									location,
-								),
-					);
+							: (this.#schemaCore({ ...schema, type: t }, path, location) ?? shapeless);
+					if (member) members.push(member);
+					else dropped = true;
 				}
-				return union(members);
+				return dropped && !members.length ? undefined : union(members);
 			}
 		}
 
