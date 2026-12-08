@@ -1,14 +1,17 @@
 // JSON pointers and locations: parsing, resolving, whether a pointer reaches a schema, and reporting problems.
 
-import { ProblemCode } from "../../problems.ts";
 import {
 	type ComponentKind,
-	componentKinds,
-	type Context,
+	type ComponentNodeKey,
+	isArray,
+	isComponentKind,
 	isObject,
 	type Json,
 	type Location,
 	methods,
+	type PointerKey,
+	type Problem,
+	type ReportProblem,
 } from "./context.ts";
 
 export function at(location: Location, ...keys: (string | number)[]): Location {
@@ -28,7 +31,7 @@ export function formatPointer(pointer: readonly string[]): string {
 export function escapePointer(segment: string): string {
 	return segment.replaceAll("~", "~0").replaceAll("/", "~1");
 }
-/** The segments of a local `$ref` ("#/..."), or undefined for anything else. */
+/** The segments of a local `$ref` ("#/...") decoded per RFC 6901 §6, or undefined for anything else. */
 export function parsePointer(ref: unknown): string[] | undefined {
 	if (typeof ref !== "string" || !ref.startsWith("#/")) return undefined;
 	let pointer: string;
@@ -41,15 +44,51 @@ export function parsePointer(ref: unknown): string[] | undefined {
 	return pointer.split("/").map((s) => s.replaceAll("~1", "/").replaceAll("~0", "~"));
 }
 
-export const nodeKey = (kind: string, name: string): string => `${kind}\0${name}`;
+// The two functions below are the only makers of their branded keys, hence the assertions.
+
+/** Canonical branded key for a `(ComponentKind, name)` component node. */
+export function componentNodeKey(kind: ComponentKind, name: string): ComponentNodeKey {
+	return `${kind}\0${name}` as ComponentNodeKey;
+}
+
+/** Canonical branded key for a decoded JSON pointer segment sequence. */
+export function toPointerKey(pointer: readonly string[]): PointerKey {
+	// Not a join: a separator can occur in a segment, and two pointers would then share a key.
+	return JSON.stringify(pointer) as PointerKey;
+}
+
+/** Canonical branded key for a local JSON pointer string or URI-fragment `$ref` (normalizes `%`-encoding). */
+export function refToPointerKey(ref: string): PointerKey | undefined {
+	if (ref === "#") return toPointerKey([]);
+	const pointer = parsePointer(ref);
+	return pointer ? toPointerKey(pointer) : undefined;
+}
 
 /** `#/components/<kind>/<name>` as kind and name, or undefined. */
 export function componentOf(
 	pointer: readonly string[] | undefined,
 ): { kind: ComponentKind; name: string } | undefined {
 	if (pointer?.length !== 3 || pointer[0] !== "components") return undefined;
-	const kind = pointer[1] as ComponentKind;
-	return componentKinds.includes(kind) ? { kind, name: pointer[2] as string } : undefined;
+	const [, kind, name] = pointer;
+	return isComponentKind(kind) && name !== undefined ? { kind, name } : undefined;
+}
+
+const arrayIndexPattern = /^(?:0|[1-9]\d*)$/;
+
+/** Steps one RFC 6901 segment into a JSON object or array without treating array properties (like `"length"`) as elements. */
+function stepJsonPointer(
+	node: unknown,
+	key: string,
+): { found: true; value: unknown } | { found: false } {
+	if (isArray(node)) {
+		if (!arrayIndexPattern.test(key)) return { found: false };
+		const index = Number(key);
+		return index < node.length ? { found: true, value: node[index] } : { found: false };
+	}
+	if (isObject(node) && Object.hasOwn(node, key)) {
+		return { found: true, value: node[key] };
+	}
+	return { found: false };
 }
 
 const schemaMaps = new Set([
@@ -99,7 +138,6 @@ const positionSteps: Partial<Record<Exclude<Position, object>, Record<string, Po
 		pathItems: { each: "pathItem" },
 		callbacks: { each: "callback" },
 	},
-	callback: {},
 	pathItem: {
 		parameters: { each: "parameter" },
 		...Object.fromEntries(methods.map((method) => [method, "operation"])),
@@ -130,64 +168,61 @@ export function reachesSchema(doc: Json, pointer: readonly string[]): boolean {
 		else if (position === "schema") {
 			if (schemaMaps.has(key) || schemaLists.has(key)) position = { each: "schema" };
 			else if (key === "items") {
-				position = Array.isArray(isObject(node) ? node.items : undefined)
-					? { each: "schema" }
-					: "schema";
+				position = isArray(isObject(node) ? node.items : undefined) ? { each: "schema" } : "schema";
 			} else if (schemaValues.has(key)) position = "schema";
 			else return false;
 		} else {
-			const next: Position | undefined = positionSteps[position]?.[key];
-			if (next === undefined || !Object.hasOwn(positionSteps[position] ?? {}, key)) return false;
+			const steps: Record<string, Position> | undefined = positionSteps[position];
+			const next: Position | undefined =
+				steps && Object.hasOwn(steps, key) ? steps[key] : undefined;
+			if (next === undefined) return false;
 			position = next;
 		}
-		if (!isObject(node) && !Array.isArray(node)) return false;
-		if (!Object.hasOwn(node, key)) return false;
-		node = (node as Json)[key];
+		const step = stepJsonPointer(node, key);
+		if (!step.found) return false;
+		node = step.value;
 	}
 	return position === "schema" && (isObject(node) || typeof node === "boolean");
 }
 
-export function report(ctx: Context, location: Location, code: ProblemCode, message: string): void {
-	const pointer = segments(location);
-	const key = `${code}\0${pointer.join("\0")}`;
-	if (ctx.problemKeys.has(key)) return;
-	ctx.problemKeys.add(key);
-	ctx.problems.push({ pointer, code, message: `${message} (at ${formatPointer(pointer)})` });
+export function createProblemReporter(): { problems: Problem[]; report: ReportProblem } {
+	const problems: Problem[] = [];
+	const keys = new Set<string>();
+	const report: ReportProblem = (location, code, message) => {
+		const pointer = segments(location);
+		const key = JSON.stringify([code, ...pointer]);
+		if (keys.has(key)) return;
+		keys.add(key);
+		problems.push({ pointer, code, message: `${message} (at ${formatPointer(pointer)})` });
+	};
+	return { problems, report };
 }
 
 export function resolvePointer(doc: unknown, pointer: readonly string[]): unknown {
 	let node = doc;
 	for (const key of pointer) {
-		if (typeof node !== "object" || node === null || !Object.hasOwn(node, key)) return undefined;
-		node = (node as Json)[key];
+		const step = stepJsonPointer(node, key);
+		if (!step.found) return undefined;
+		node = step.value;
 	}
 	return node;
 }
 
 /**
- * Upstream's resolver: truthy steps, following `$ref` chains. Used where upstream decides with it, but on
- * own properties only (upstream also finds `constructor` and the like on Object.prototype).
+ * Resolves a local `$ref` chain to its target value, stopping on cycles, missing keys, or falsy intermediates.
  */
 export function resolveRefLoosely(doc: Json, ref: unknown, visited: string[] = []): unknown {
 	const pointer = parsePointer(ref);
 	if (!pointer) return undefined;
 	let node: unknown = doc;
 	for (const key of pointer) {
-		if (key === "") continue;
-		if ((isObject(node) || Array.isArray(node)) && Object.hasOwn(node, key)) {
-			const next = (node as Json)[key];
-			if (!next) return undefined;
-			node = next;
-		} else return undefined;
+		const step = stepJsonPointer(node, key);
+		if (!step.found || !step.value) return undefined;
+		node = step.value;
 	}
 	if (isObject(node) && typeof node.$ref === "string") {
 		if (visited.includes(node.$ref)) return undefined;
 		return resolveRefLoosely(doc, node.$ref, [...visited, node.$ref]);
 	}
 	return node;
-}
-
-export function lastSegment(ref: string): string {
-	const parts = (parsePointer(ref.slice(ref.indexOf("#"))) ?? []).filter(Boolean);
-	return parts.at(-1) ?? "";
 }

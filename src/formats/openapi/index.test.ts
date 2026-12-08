@@ -205,6 +205,79 @@ describe("limits inherited from openapi-typescript", () => {
 	});
 });
 
+it("tags a schema emitted under its own pointer with an inherited discriminator, once, by its decoded name", () => {
+	const extendsPet = () => ({ allOf: [{ $ref: "#/components/schemas/Pet" }] });
+	const { text, problems } = generateOpenApiTypes(
+		doc({
+			components: {
+				schemas: {
+					Pet: {
+						type: "object",
+						required: ["kind"],
+						properties: { kind: { type: "string" } },
+						discriminator: { propertyName: "kind" },
+					},
+					// An inline schema has no name: a tag from `Pets` beside its own `kind` would make it `never`.
+					Pets: {
+						type: "array",
+						items: { ...extendsPet(), properties: { kind: { const: "cat" } } },
+					},
+					"50%": extendsPet(),
+					// One segment that reads as three: `a`, `properties`, `b`.
+					"a\0properties\0b": extendsPet(),
+					a: { type: "object", properties: { b: { anyOf: [{ type: "string" }] } } },
+					// A named `$defs` entry is emitted under its own pointer, like a component.
+					Holder: { $defs: { Cat: extendsPet() } },
+					// A mapping names a schema by its whole pointer, not by a last segment it shares.
+					Tiger: {
+						allOf: [
+							{
+								discriminator: {
+									propertyName: "stripes",
+									mapping: { nested: "#/components/schemas/Holder/$defs/Tiger" },
+								},
+							},
+						],
+					},
+					Dog: { type: "object" },
+					Animal: {
+						oneOf: [{ $ref: "#/components/schemas/%44og" }],
+						discriminator: { propertyName: "species" },
+					},
+				},
+			},
+		}),
+	);
+	expect(problems).toEqual([]);
+	expect(text).toContain('kind?: "cat";');
+	expect(text).not.toContain('kind: "Pets";');
+	expect(text).toContain('kind: "50%";');
+	expect(text).not.toContain('kind: "b";');
+	expect(text).toContain('Cat: {\nkind: "Cat";\n}');
+	expect(text).toContain('stripes: "Tiger";');
+	expect(text).toContain('species: "Dog";');
+});
+
+it("keeps apart problems whose pointers differ only by a separator inside a key", () => {
+	const { problems } = generateOpenApiTypes(
+		doc({
+			components: {
+				schemas: {
+					S: {
+						type: "object",
+						properties: { a: { type: "object", properties: { b: 5 } }, "a\0properties\0b": 6 },
+					},
+				},
+			},
+		}),
+	);
+	const s = ["components", "schemas", "S", "properties"];
+	expect(problems.map((p) => p.pointer)).toEqual([
+		[...s, "a", "properties", "b"],
+		[...s, "a\0properties\0b"],
+	]);
+});
+
 it("exports the read/write helpers only with readWriteMarkers", () => {
 	const input = () =>
 		doc({
