@@ -8,7 +8,7 @@
 
 import { locateJsonPointers, parseJsonc } from "../../jsonc.ts";
 import { type MappedSpec, ProblemCode } from "../../problems.ts";
-import { analyzeRefCycles, scanDiscriminators } from "./analysis.ts";
+import { analyzeDocument } from "./analysis.ts";
 import {
 	type ComponentKind,
 	componentKinds,
@@ -18,17 +18,10 @@ import {
 	isObject,
 	type Json,
 	type Location,
-	type Problem,
 } from "./context.ts";
-import {
-	headerType,
-	parameterType,
-	pathItem,
-	requestBodyType,
-	responseType,
-} from "./operations.ts";
-import { at, escapePointer, nodeKey, report } from "./refs.ts";
-import { refType, schemaType } from "./schema.ts";
+import { OperationEmitter } from "./operations.ts";
+import { at, createProblemReporter, escapePointer } from "./refs.ts";
+import { SchemaEmitter } from "./schema.ts";
 import { atom, jsDoc, objectType, propertyKey, type Type, UNKNOWN } from "./type-text.ts";
 
 // The exact text openapi-typescript emits for `readWriteMarkers: true`, so both outputs are the same types.
@@ -42,7 +35,6 @@ const withRequiredHelper = "type WithRequired<T, K extends keyof T> = T & { [P i
 
 /** Like upstream, patches discriminator properties into `doc` in place: pass a fresh parse. */
 export function generateOpenApiTypes(doc: unknown, options: GenerateOptions = {}): GenerateResult {
-	const problems: Problem[] = [];
 	const fatal = (pointer: string[], message: string): GenerateResult => ({
 		text: undefined,
 		problems: [{ pointer, message, code: ProblemCode.UnsupportedDocument }],
@@ -60,25 +52,16 @@ export function generateOpenApiTypes(doc: unknown, options: GenerateOptions = {}
 			`Unsupported OpenAPI version ${JSON.stringify(doc.openapi ?? null)}: inspex supports OpenAPI 3.0 and 3.1.`,
 		);
 	}
+	const { problems, report } = createProblemReporter();
+	const analysis = analyzeDocument(doc, report);
 	const ctx: Context = {
 		doc,
 		readWriteMarkers: options.readWriteMarkers === true,
-		problems,
-		problemKeys: new Set(),
-		operations: [],
-		operationIds: new Map(),
-		usesWithRequired: false,
-		discriminators: new Map(),
-		discriminatorRefsHandled: new Set(),
-		schemaAliases: new Map(),
-		aliasDeclarations: [],
-		refCycles: new Set(),
-		inlining: new Set(),
-		effectiveSchemas: new Map(),
-		componentKeys: new Map(),
+		analysis,
+		report,
 	};
-	scanDiscriminators(ctx);
-	analyzeRefCycles(ctx);
+	const schema = new SchemaEmitter(ctx);
+	const operationEmitter = new OperationEmitter(ctx, schema);
 
 	let paths = "export type paths = Record<string, never>;\n";
 	if (isObject(doc.paths)) {
@@ -86,13 +69,13 @@ export function generateOpenApiTypes(doc: unknown, options: GenerateOptions = {}
 		for (const [url, item] of Object.entries(doc.paths)) {
 			const location = at(undefined, "paths", url);
 			if (!isObject(item)) {
-				report(ctx, location, ProblemCode.InvalidValue, "Expected a path item object; left out");
+				ctx.report(location, ProblemCode.InvalidValue, "Expected a path item object; left out");
 				continue;
 			}
 			const type =
 				"$ref" in item
-					? refType(ctx, item.$ref, at(location, "$ref"), "pathItems")
-					: pathItem(ctx, item, `#/paths/${escapePointer(url)}`, location);
+					? schema.refType(item.$ref, at(location, "$ref"), "pathItems")
+					: operationEmitter.pathItem(item, `#/paths/${escapePointer(url)}`, location);
 			members.push(`${jsDoc(item)}${propertyKey(url)}: ${type.text};`);
 		}
 		if (members.length) paths = `export interface paths {\n${members.join("\n")}\n}\n`;
@@ -101,24 +84,35 @@ export function generateOpenApiTypes(doc: unknown, options: GenerateOptions = {}
 		// Only for their operations, as upstream does; the `webhooks` type itself is not exported.
 		for (const [name, item] of Object.entries(doc.webhooks)) {
 			if (isObject(item) && !("$ref" in item)) {
-				pathItem(ctx, item, `#/webhooks/${escapePointer(name)}`, at(undefined, "webhooks", name));
+				operationEmitter.pathItem(
+					item,
+					`#/webhooks/${escapePointer(name)}`,
+					at(undefined, "webhooks", name),
+				);
 			}
 		}
 	}
+	const aliasDeclarations: string[] = [];
 	const componentsObject = isObject(doc.components) ? doc.components : {};
-	const components = `export interface components {\n${componentsMembers(ctx, componentsObject).join("\n")}\n}\n`;
-	const operations = `export interface operations {\n${ctx.operations.join("\n")}\n}\n`;
+	const components = `export interface components {\n${componentsMembers(ctx, schema, operationEmitter, componentsObject, aliasDeclarations).join("\n")}\n}\n`;
+	const operations = `export interface operations {\n${operationEmitter.operations.join("\n")}\n}\n`;
 	const text =
 		(ctx.readWriteMarkers ? readWriteHelpers : "") +
 		paths +
 		components +
 		operations +
-		ctx.aliasDeclarations.join("") +
-		(ctx.usesWithRequired ? withRequiredHelper : "");
+		aliasDeclarations.join("") +
+		(schema.usesWithRequired ? withRequiredHelper : "");
 	return { text, problems };
 }
 
-function componentsMembers(ctx: Context, components: Json): string[] {
+function componentsMembers(
+	ctx: Context,
+	schema: SchemaEmitter,
+	operationEmitter: OperationEmitter,
+	components: Json,
+	aliasDeclarations: string[],
+): string[] {
 	const out: string[] = [];
 	for (const kind of componentKinds) {
 		const items: string[] = [];
@@ -127,13 +121,13 @@ function componentsMembers(ctx: Context, components: Json): string[] {
 			for (const [name, item] of Object.entries(group)) {
 				const path = `#/components/${kind}/${escapePointer(name)}`;
 				const location = at(undefined, "components", kind, name);
-				const effective = kind === "schemas" ? (ctx.effectiveSchemas.get(name) ?? item) : item;
-				let type = ctx.refCycles.has(nodeKey(kind, name))
+				const effective = kind === "schemas" ? (ctx.analysis.effectiveSchema(name) ?? item) : item;
+				let type = ctx.analysis.isRefCycle(kind, name)
 					? UNKNOWN
-					: componentType(ctx, kind, effective, path, location);
-				const alias = kind === "schemas" ? ctx.schemaAliases.get(name) : undefined;
+					: componentType(ctx, schema, operationEmitter, kind, effective, path, location);
+				const alias = kind === "schemas" ? ctx.analysis.schemaAlias(name) : undefined;
 				if (alias) {
-					ctx.aliasDeclarations.push(`type ${alias} = ${type.text};\n`);
+					aliasDeclarations.push(`type ${alias} = ${type.text};\n`);
 					type = atom(alias);
 				}
 				items.push(`${jsDoc(item)}${propertyKey(name)}: ${type.text};`);
@@ -146,17 +140,19 @@ function componentsMembers(ctx: Context, components: Json): string[] {
 
 function componentType(
 	ctx: Context,
+	schema: SchemaEmitter,
+	operationEmitter: OperationEmitter,
 	kind: ComponentKind,
 	item: unknown,
 	path: string,
 	location: Location,
 ): Type {
-	if (kind === "schemas") return schemaType(ctx, item, path, location);
+	if (kind === "schemas") return schema.schemaType(item, path, location);
 	// An alias of another component has its target's type.
-	if (isObject(item) && "$ref" in item) return refType(ctx, item.$ref, at(location, "$ref"), kind);
+	if (isObject(item) && "$ref" in item)
+		return schema.refType(item.$ref, at(location, "$ref"), kind);
 	if (!isObject(item)) {
-		report(
-			ctx,
+		ctx.report(
 			location,
 			ProblemCode.InvalidValue,
 			`Expected an object in components.${kind}; typed as unknown`,
@@ -165,15 +161,19 @@ function componentType(
 	}
 	switch (kind) {
 		case "responses":
-			return responseType(ctx, item, path, location);
+			return operationEmitter.responseType(item, path, location);
 		case "parameters":
-			return parameterType(ctx, item, path, location);
+			return operationEmitter.parameterType(item, path, location);
 		case "requestBodies":
-			return requestBodyType(ctx, item, path, location);
+			return operationEmitter.requestBodyType(item, path, location);
 		case "headers":
-			return headerType(ctx, item, path, location);
+			return operationEmitter.headerType(item, path, location);
 		case "pathItems":
-			return pathItem(ctx, item, path, location);
+			return operationEmitter.pathItem(item, path, location);
+		default: {
+			const _exhaustive: never = kind;
+			return _exhaustive;
+		}
 	}
 }
 

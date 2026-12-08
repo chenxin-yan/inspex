@@ -1,25 +1,67 @@
-// Passes before emission: $ref cycles and recursion aliases, and discriminator patching.
+// Passes before emission: discriminator patching, then $ref cycles and recursion aliases.
 
 import { ProblemCode } from "../../problems.ts";
 import {
 	type ComponentKind,
 	componentKinds,
-	type Context,
+	type ComponentNodeKey,
 	type Discriminator,
+	type DocumentAnalysis,
+	isArray,
+	isLiteralEnum,
 	isObject,
 	type Json,
+	parseDiscriminator,
+	type PointerKey,
+	type ReportProblem,
 } from "./context.ts";
 import {
 	at,
+	componentNodeKey,
 	componentOf,
-	escapePointer,
-	nodeKey,
 	parsePointer,
 	reachesSchema,
-	report,
+	refToPointerKey,
 	resolvePointer,
 	resolveRefLoosely,
+	segments,
+	toPointerKey,
 } from "./refs.ts";
+
+/**
+ * Runs pre-emission passes in required order (discriminator patching mutates `doc` in place before
+ * `$ref` cycle analysis reads it) and returns a read-only query interface over the results.
+ */
+export function analyzeDocument(doc: Json, report: ReportProblem): DocumentAnalysis {
+	const { discriminators, handled } = scanDiscriminators(doc);
+	const { schemaAliases, refCycles, effectiveSchemas } = analyzeRefCycles(doc, report);
+
+	return {
+		discriminatorAtRef(ref: string): Discriminator | undefined {
+			const key = refToPointerKey(ref);
+			return key ? discriminators.get(key) : undefined;
+		},
+		discriminatorAtLocation(location): Discriminator | undefined {
+			return discriminators.get(toPointerKey(segments(location)));
+		},
+		isDiscriminatorHandledRef(ref: string): boolean {
+			const key = refToPointerKey(ref);
+			return key !== undefined && handled.has(key);
+		},
+		isDiscriminatorHandledLocation(location): boolean {
+			return handled.has(toPointerKey(segments(location)));
+		},
+		schemaAlias(name: string): string | undefined {
+			return schemaAliases.get(name);
+		},
+		isRefCycle(kind: ComponentKind, name: string): boolean {
+			return refCycles.has(componentNodeKey(kind, name));
+		},
+		effectiveSchema(name: string): Json | undefined {
+			return effectiveSchemas.get(name);
+		},
+	};
+}
 
 // TypeScript resolves union and intersection members, array elements and type alias targets eagerly, and
 // object members lazily. So components that refer to each other only through `$ref`s, unions and
@@ -27,26 +69,37 @@ import {
 // typed `unknown`. Through an array, recursion has a type, but not as an indexed access
 // (`X: components["schemas"]["X"][]` is TS2502): those schemas get a type alias, which may refer to itself
 // there, and references to them use it.
-export function analyzeRefCycles(ctx: Context): void {
-	const components = isObject(ctx.doc.components) ? ctx.doc.components : {};
-	const direct = new Map<string, Set<string>>();
-	const eager = new Map<string, Set<string>>();
-	const names = new Map<string, { kind: ComponentKind; name: string }>();
+function analyzeRefCycles(
+	doc: Json,
+	report: ReportProblem,
+): {
+	schemaAliases: Map<string, string>;
+	refCycles: Set<ComponentNodeKey>;
+	effectiveSchemas: Map<string, Json>;
+} {
+	const schemaAliases = new Map<string, string>();
+	const refCycles = new Set<ComponentNodeKey>();
+	const effectiveSchemas = new Map<string, Json>();
+
+	const components = isObject(doc.components) ? doc.components : {};
+	const direct = new Map<ComponentNodeKey, Set<ComponentNodeKey>>();
+	const eager = new Map<ComponentNodeKey, Set<ComponentNodeKey>>();
+	const names = new Map<ComponentNodeKey, { kind: ComponentKind; name: string }>();
 	for (const kind of componentKinds) {
 		const group = components[kind];
 		if (!isObject(group)) continue;
 		for (const [name, item] of Object.entries(group)) {
-			const node = nodeKey(kind, name);
+			const node = componentNodeKey(kind, name);
 			names.set(node, { kind, name });
-			const directRefs = new Set<string>();
+			const directRefs = new Set<ComponentNodeKey>();
 			if (kind === "schemas") {
-				schemaRefs(ctx.doc, item, false, directRefs, new Set());
-				const eagerRefs = new Set<string>();
-				schemaRefs(ctx.doc, item, true, eagerRefs, new Set());
+				collectSchemaRefs({ doc, schema: item, throughArrays: false, out: directRefs });
+				const eagerRefs = new Set<ComponentNodeKey>();
+				collectSchemaRefs({ doc, schema: item, throughArrays: true, out: eagerRefs });
 				eager.set(node, eagerRefs);
 			} else if (isObject(item) && "$ref" in item) {
 				const target = componentOf(parsePointer(item.$ref));
-				if (target?.kind === kind) directRefs.add(nodeKey(kind, target.name));
+				if (target?.kind === kind) directRefs.add(componentNodeKey(kind, target.name));
 			}
 			direct.set(node, directRefs);
 		}
@@ -56,36 +109,41 @@ export function analyzeRefCycles(ctx: Context): void {
 	// through other components stays one: leaving those out would lose their members.
 	for (const cycle of cycles(direct)) {
 		for (const node of cycle) {
-			const { kind, name } = names.get(node) as { kind: ComponentKind; name: string };
-			const schema = schemas[name];
-			if (kind !== "schemas" || !isObject(schema) || !hasOwnShape(schema)) continue;
-			const effective = { ...schema };
-			for (const key of ["allOf", "anyOf", "oneOf"]) {
-				if (!Array.isArray(schema[key])) continue;
-				const kept = (schema[key] as unknown[]).filter((member) => {
+			const info = names.get(node);
+			if (!info || info.kind !== "schemas") continue;
+			const schema = schemas[info.name];
+			if (!isObject(schema) || !hasOwnShape(schema)) continue;
+			const effective: Json = { ...schema };
+			for (const key of ["allOf", "anyOf", "oneOf"] as const) {
+				const list = schema[key];
+				if (!isArray(list)) continue;
+				const kept = list.filter((member) => {
 					const target = isObject(member) ? componentOf(parsePointer(member.$ref)) : undefined;
-					return !(target?.kind === "schemas" && target.name === name);
+					return !(target?.kind === "schemas" && target.name === info.name);
 				});
 				if (kept.length) effective[key] = kept;
 				else delete effective[key];
 			}
-			ctx.effectiveSchemas.set(name, effective);
-			const directRefs = new Set<string>();
-			schemaRefs(ctx.doc, effective, false, directRefs, new Set());
+			effectiveSchemas.set(info.name, effective);
+			const directRefs = new Set<ComponentNodeKey>();
+			collectSchemaRefs({ doc, schema: effective, throughArrays: false, out: directRefs });
 			direct.set(node, directRefs);
-			const eagerRefs = new Set<string>();
-			schemaRefs(ctx.doc, effective, true, eagerRefs, new Set());
+			const eagerRefs = new Set<ComponentNodeKey>();
+			collectSchemaRefs({ doc, schema: effective, throughArrays: true, out: eagerRefs });
 			eager.set(node, eagerRefs);
 		}
 	}
 	for (const cycle of cycles(direct)) {
-		const members = cycle.map((node) => names.get(node)?.name as string);
+		const members = cycle.flatMap((node) => {
+			const info = names.get(node);
+			return info ? [info.name] : [];
+		});
 		for (const node of cycle) {
-			const { kind, name } = names.get(node) as { kind: ComponentKind; name: string };
-			ctx.refCycles.add(node);
+			const info = names.get(node);
+			if (!info) continue;
+			refCycles.add(node);
 			report(
-				ctx,
-				at(undefined, "components", kind, name),
+				at(undefined, "components", info.kind, info.name),
 				ProblemCode.RefCycle,
 				`${members.length === 1 ? "This component includes itself" : `These components include each other (${members.join(", ")})`} through $ref, allOf, anyOf or oneOf with no object or array in between, which TypeScript cannot express; typed as unknown`,
 			);
@@ -94,13 +152,15 @@ export function analyzeRefCycles(ctx: Context): void {
 	const used = new Set<string>();
 	for (const cycle of cycles(eager)) {
 		for (const node of cycle) {
-			const name = names.get(node)?.name as string;
-			let alias = `$schema_${name.replaceAll(/[^\w$]/g, "_")}`;
+			const info = names.get(node);
+			if (!info) continue;
+			let alias = `$schema_${info.name.replaceAll(/[^\w$]/g, "_")}`;
 			while (used.has(alias)) alias += "_";
 			used.add(alias);
-			ctx.schemaAliases.set(name, alias);
+			schemaAliases.set(info.name, alias);
 		}
 	}
+	return { schemaAliases, refCycles, effectiveSchemas };
 }
 
 /** Whether a schema has a type of its own beside its composition keywords. */
@@ -117,151 +177,175 @@ function hasOwnShape(schema: Json): boolean {
  * Adds the component schemas `schema` refers to eagerly: through `$ref`s (following those into other
  * schemas, which are inlined), unions and intersections, and with `throughArrays` also array items.
  */
-function schemaRefs(
-	doc: Json,
-	schema: unknown,
-	throughArrays: boolean,
-	out: Set<string>,
-	inlined: Set<string>,
-): void {
-	if (!isObject(schema)) return;
-	if ("$ref" in schema) {
-		const pointer = parsePointer(schema.$ref);
-		const component = componentOf(pointer);
-		if (component?.kind === "schemas") out.add(nodeKey("schemas", component.name));
-		else if (pointer && !component && reachesSchema(doc, pointer)) {
-			const key = pointer.join("\0");
-			if (inlined.has(key)) return;
-			inlined.add(key);
-			schemaRefs(doc, resolvePointer(doc, pointer), throughArrays, out, inlined);
-		}
-		return;
-	}
-	// As in `schemaType`: a constant or an enum has no references.
-	if (schema.const !== null && schema.const !== undefined) return;
-	if (
-		Array.isArray(schema.enum) &&
-		schema.type !== "object" &&
-		!("properties" in schema) &&
-		!("additionalProperties" in schema)
-	) {
-		return;
-	}
+function collectSchemaRefs(params: {
+	doc: Json;
+	schema: unknown;
+	throughArrays: boolean;
+	out: Set<ComponentNodeKey>;
+}): void {
+	const { doc, throughArrays, out } = params;
+	const inlined = new Set<PointerKey>();
 	const keys = throughArrays
-		? ["allOf", "anyOf", "oneOf", "prefixItems", "items"]
-		: ["allOf", "anyOf", "oneOf"];
-	for (const key of keys) {
-		const value = schema[key];
-		for (const item of Array.isArray(value) ? value : [value]) {
-			schemaRefs(doc, item, throughArrays, out, inlined);
+		? (["allOf", "anyOf", "oneOf", "prefixItems", "items"] as const)
+		: (["allOf", "anyOf", "oneOf"] as const);
+
+	const visit = (schema: unknown): void => {
+		if (!isObject(schema)) return;
+		if ("$ref" in schema) {
+			const pointer = parsePointer(schema.$ref);
+			const component = componentOf(pointer);
+			if (component?.kind === "schemas") out.add(componentNodeKey("schemas", component.name));
+			else if (pointer && !component && reachesSchema(doc, pointer)) {
+				const key = toPointerKey(pointer);
+				if (inlined.has(key)) return;
+				inlined.add(key);
+				visit(resolvePointer(doc, pointer));
+			}
+			return;
 		}
-	}
+		// As in `schemaType`: a constant or an enum has no references.
+		if (schema.const !== null && schema.const !== undefined) return;
+		if (isLiteralEnum(schema)) return;
+		for (const key of keys) {
+			const value = schema[key];
+			for (const item of isArray(value) ? value : [value]) {
+				visit(item);
+			}
+		}
+	};
+
+	visit(params.schema);
 }
 
 /** Strongly connected components that are cycles (two nodes or more, or a self-reference), by Tarjan. */
-function cycles(edges: Map<string, Set<string>>): string[][] {
-	const index = new Map<string, number>();
-	const low = new Map<string, number>();
-	const stack: string[] = [];
-	const onStack = new Set<string>();
-	const out: string[][] = [];
+function cycles<T>(edges: Map<T, Set<T>>): T[][] {
+	const index = new Map<T, number>();
+	const stack: T[] = [];
+	const onStack = new Set<T>();
+	const out: T[][] = [];
 	const order = new Map([...edges.keys()].map((node, i) => [node, i]));
-	const visit = (node: string): void => {
-		index.set(node, index.size);
-		low.set(node, index.get(node) as number);
+
+	const visit = (node: T): number => {
+		const nodeIndex = index.size;
+		index.set(node, nodeIndex);
+		let nodeLow = nodeIndex;
 		stack.push(node);
 		onStack.add(node);
 		for (const next of edges.get(node) ?? []) {
 			if (!edges.has(next)) continue;
-			if (!index.has(next)) {
-				visit(next);
-				low.set(node, Math.min(low.get(node) as number, low.get(next) as number));
+			const nextIndex = index.get(next);
+			if (nextIndex === undefined) {
+				nodeLow = Math.min(nodeLow, visit(next));
 			} else if (onStack.has(next)) {
-				low.set(node, Math.min(low.get(node) as number, index.get(next) as number));
+				nodeLow = Math.min(nodeLow, nextIndex);
 			}
 		}
-		if (low.get(node) !== index.get(node)) return;
-		const component: string[] = [];
-		let member: string | undefined;
-		do {
-			member = stack.pop() as string;
-			onStack.delete(member);
-			component.push(member);
-		} while (member !== node);
-		if (component.length > 1 || edges.get(node)?.has(node)) {
-			out.push(component.toSorted((a, b) => (order.get(a) as number) - (order.get(b) as number)));
+		if (nodeLow === nodeIndex) {
+			const component: T[] = [];
+			for (;;) {
+				const member = stack.pop();
+				if (member === undefined) break;
+				onStack.delete(member);
+				component.push(member);
+				if (member === node) break;
+			}
+			if (component.length > 1 || edges.get(node)?.has(node)) {
+				out.push(component.toSorted((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0)));
+			}
 		}
+		return nodeLow;
 	};
+
 	for (const node of edges.keys()) if (!index.has(node)) visit(node);
 	return out;
 }
 
-// Mirrors openapi-typescript's `scanDiscriminators`: it records every discriminator by the JSON pointer
-// of its schema, and patches the mapped schemas' discriminator property into an enum of mapped values.
-export function scanDiscriminators(ctx: Context): void {
-	const { doc, discriminators: objects, discriminatorRefsHandled: handled } = ctx;
-	walk(doc, "#", (node, path) => {
-		const discriminator = node.discriminator;
-		if (!isObject(discriminator) || !discriminator.propertyName) return;
-		objects.set(path, discriminator as unknown as Discriminator);
-		if (!Array.isArray(node.oneOf)) return;
-		const mapping = new Map<string, { inferred?: string; defined?: string[] }>();
+type DiscriminatorMappingEntry =
+	| { kind: "inferred"; ref: string; value: string }
+	| { kind: "defined"; ref: string; values: string[] };
+
+// Mirrors openapi-typescript's `scanDiscriminators`: it records every discriminator by the canonical JSON
+// pointer of its schema, and patches the mapped schemas' discriminator property into an enum of mapped values.
+function scanDiscriminators(doc: Json): {
+	discriminators: Map<PointerKey, Discriminator>;
+	handled: Set<PointerKey>;
+} {
+	const discriminators = new Map<PointerKey, Discriminator>();
+	const handled = new Set<PointerKey>();
+
+	walkObjects(doc, [], (node, pathSegments) => {
+		const discriminator = parseDiscriminator(node.discriminator);
+		if (!discriminator) return;
+		discriminators.set(toPointerKey(pathSegments), discriminator);
+		if (!isArray(node.oneOf)) return;
+
+		const mapping = new Map<PointerKey, DiscriminatorMappingEntry>();
 		for (const item of node.oneOf) {
 			if (isObject(item) && typeof item.$ref === "string") {
+				const key = refToPointerKey(item.$ref);
 				const value = item.$ref.split("/").pop();
-				if (value) mapping.set(item.$ref, { ...mapping.get(item.$ref), inferred: value });
+				if (key && value) {
+					const existing = mapping.get(key);
+					if (!existing) mapping.set(key, { kind: "inferred", ref: item.$ref, value });
+				}
 			}
 		}
-		if (isObject(discriminator.mapping)) {
+		if (discriminator.mapping) {
 			for (const [mappedValue, mappedRef] of Object.entries(discriminator.mapping)) {
-				if (typeof mappedRef !== "string" || !mappedRef) continue;
-				if (!mapping.get(mappedRef)?.defined) mapping.set(mappedRef, { defined: [] });
-				mapping.get(mappedRef)?.defined?.push(mappedValue);
+				if (!mappedRef) continue;
+				const key = refToPointerKey(mappedRef);
+				if (!key) continue;
+				const existing = mapping.get(key);
+				if (existing?.kind === "defined") {
+					existing.values.push(mappedValue);
+				} else {
+					mapping.set(key, { kind: "defined", ref: mappedRef, values: [mappedValue] });
+				}
 			}
 		}
-		for (const [mappedRef, { inferred, defined }] of mapping) {
-			if (handled.has(mappedRef) || (!inferred && !defined)) continue;
-			const values = defined ?? [inferred as string];
-			if (patchDiscriminatorEnum(doc, mappedRef, values, discriminator.propertyName as string)) {
-				handled.add(mappedRef);
+		for (const [key, entry] of mapping) {
+			if (handled.has(key)) continue;
+			const values = entry.kind === "defined" ? entry.values : [entry.value];
+			const target = resolveRefLoosely(doc, entry.ref);
+			if (patchDiscriminatorEnum(target, values, discriminator.propertyName)) {
+				handled.add(key);
 			}
 		}
 	});
-	if (!objects.size) return;
-	walk(doc, "#", (node, path) => {
-		if (!Array.isArray(node.allOf)) return;
+
+	if (!discriminators.size) return { discriminators, handled };
+
+	walkObjects(doc, [], (node, pathSegments) => {
+		if (!isArray(node.allOf)) return;
+		const currentKey = toPointerKey(pathSegments);
 		for (const item of node.allOf) {
 			if (isObject(item) && "$ref" in item) {
-				const base = typeof item.$ref === "string" ? objects.get(item.$ref) : undefined;
+				const baseKey = typeof item.$ref === "string" ? refToPointerKey(item.$ref) : undefined;
+				const base = baseKey ? discriminators.get(baseKey) : undefined;
 				if (!base) return;
-				const mappedValues = isObject(base.mapping)
-					? Object.keys(base.mapping).filter((value) => base.mapping?.[value] === path)
+				const mappedValues = base.mapping
+					? Object.entries(base.mapping)
+							.filter(([, mappedRef]) => refToPointerKey(mappedRef) === currentKey)
+							.map(([value]) => value)
 					: [];
 				if (
 					mappedValues.length &&
-					patchDiscriminatorEnum(doc, path, mappedValues, base.propertyName)
+					patchDiscriminatorEnum(resolvePointer(doc, pathSegments), mappedValues, base.propertyName)
 				) {
-					handled.add(path);
+					handled.add(currentKey);
 				}
-				objects.set(path, { ...base });
-			} else if (
-				isObject(item) &&
-				isObject(item.discriminator) &&
-				item.discriminator.propertyName
-			) {
-				objects.set(path, { ...(item.discriminator as unknown as Discriminator) });
+				discriminators.set(currentKey, { ...base });
+			} else if (isObject(item)) {
+				const inline = parseDiscriminator(item.discriminator);
+				if (inline) discriminators.set(currentKey, { ...inline });
 			}
 		}
 	});
+
+	return { discriminators, handled };
 }
 
-function patchDiscriminatorEnum(
-	doc: Json,
-	ref: string,
-	values: string[],
-	propertyName: string,
-): boolean {
-	const schema = resolveRefLoosely(doc, ref);
+function patchDiscriminatorEnum(schema: unknown, values: string[], propertyName: string): boolean {
 	const property = { type: "string", enum: values };
 	if (isObject(schema) && Array.isArray(schema.allOf)) {
 		schema.allOf.push({
@@ -287,11 +371,27 @@ function patchDiscriminatorEnum(
 	return false;
 }
 
-function walk(node: unknown, path: string, visit: (node: Json, path: string) => void): void {
-	if (Array.isArray(node)) {
-		for (let i = 0; i < node.length; i++) walk(node[i], `${path}/${i}`, visit);
+function walkObjects(
+	node: unknown,
+	path: string[],
+	visit: (node: Json, path: readonly string[]) => void,
+): void {
+	if (isArray(node)) {
+		for (let i = 0; i < node.length; i++) {
+			const child = node[i];
+			if (typeof child !== "object" || child === null) continue;
+			path.push(String(i));
+			walkObjects(child, path, visit);
+			path.pop();
+		}
 	} else if (isObject(node)) {
 		visit(node, path);
-		for (const key of Object.keys(node)) walk(node[key], `${path}/${escapePointer(key)}`, visit);
+		for (const key of Object.keys(node)) {
+			const child = node[key];
+			if (typeof child !== "object" || child === null) continue;
+			path.push(key);
+			walkObjects(child, path, visit);
+			path.pop();
+		}
 	}
 }
