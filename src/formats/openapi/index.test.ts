@@ -1,5 +1,10 @@
-// Type shapes are compared with openapi-typescript in tests/differential.test.ts; these tests cover what
-// the oracle cannot: problems, and the places where inspex deliberately differs.
+/**
+ * Type shapes are compared with openapi-typescript in tests/differential.test.ts; these tests cover what
+ * the oracle cannot: problems, and the places where inspex deliberately differs.
+ *
+ * @module-tag windows
+ * @module-tag macos
+ */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 

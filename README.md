@@ -93,7 +93,7 @@ Change the spec and every file that no longer matches it fails the type check.
 
 ### readOnly and writeOnly
 
-By default inspex emits what openapi-typescript emits by default: a `readOnly` property is a `readonly` property, still required in request bodies, and a `writeOnly` property is still present in responses.
+By default inspex emits what openapi-typescript emits by default: a `readOnly` property is a `readonly` property that request bodies still have, and a `writeOnly` property is still present in responses.
 
 With `"readWriteMarkers": true`, `readOnly` properties are typed `$Read<T>` and `writeOnly` properties `$Write<T>`, exactly as openapi-typescript's `readWriteMarkers` option does, and the module also exports `$Read`, `$Write`, `Readable` and `Writable`. openapi-fetch 0.17 and later understand the markers: request bodies leave `readOnly` properties out, responses leave `writeOnly` properties out. If you use the types directly, unwrap them:
 
@@ -144,7 +144,7 @@ JSONC is JSON with comments and trailing commas. TypeScript refuses to hand exte
 
 ## Cache
 
-Generated declarations are cached in `node_modules/.cache/inspex` next to `tsconfig.json`, keyed by the spec's content, inspex's own code and the options. Delete the directory to clear it; the cache can never fail or change a transform ([how](https://github.com/chenxin-yan/inspex/blob/main/docs/reference.md#cache)).
+Generated declarations are cached in `node_modules/.cache/inspex` next to `tsconfig.json`, keyed by the spec's content, format, inspex's own code and `readWriteMarkers` (`register` does not affect the cached declarations). Delete the directory to clear it; the cache can never fail or change a transform ([how](https://github.com/chenxin-yan/inspex/blob/main/docs/reference.md#cache)).
 
 ## Limits
 

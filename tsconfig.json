@@ -11,7 +11,7 @@
 		"verbatimModuleSyntax": true,
 		"noEmit": true,
 		"declaration": true,
-		// tsdown's per-file oxc declaration emit requires isolatedDeclarations.
+		// Enforces explicit types on module exports across internal seams.
 		"isolatedDeclarations": true,
 		"strict": true,
 		"skipLibCheck": true,
