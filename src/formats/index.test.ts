@@ -12,12 +12,36 @@ describe("formatOf", () => {
 		expect(formatOf(fileName)?.name).toBe(name);
 	});
 
-	it.each(["/a/acme.openapi.yaml", "/a/acme.openapi.yml", "/a/acme.jsonc", "/a/acme.openapi.json"])(
-		"has no format for %s",
-		(fileName) => {
-			expect(formatOf(fileName)).toBeUndefined();
-		},
-	);
+	it.each([
+		"/a/acme.openapi.yaml",
+		"/a/acme.openapi.yml",
+		"/a/acme.jsonc",
+		"/a/acme.openapi.json",
+		".openapi.jsonc",
+		"/a/.openapi.jsonc",
+		"C:\\specs\\.openapi.jsonc",
+	])("has no format for %s", (fileName) => {
+		expect(formatOf(fileName)).toBeUndefined();
+	});
+
+	it("emits module augmentation registration text that looks up no name in the augmented module", () => {
+		const spec = formatOf("dir/billing.openapi.jsonc");
+		expect(spec).toBeDefined();
+		expect(
+			spec?.format.registrationText({
+				fileName: "dir/billing.openapi.jsonc",
+				name: spec.name,
+				register: { module: "@acme/client", interface: "Specs" },
+			}),
+		).toBe(
+			`declare module "@acme/client" {
+interface Specs {
+"billing": { paths: import("./billing.openapi.jsonc").paths; components: import("./billing.openapi.jsonc").components; operations: import("./billing.openapi.jsonc").operations };
+}
+}
+`,
+		);
+	});
 });
 
 describe("the .openapi.jsonc format", () => {

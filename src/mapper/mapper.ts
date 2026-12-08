@@ -1,11 +1,11 @@
 // Answers the content mapper protocol's requests; src/server.ts connects it to stdio.
 
-import { existsSync } from "node:fs";
-import { relative } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { dirname, relative, resolve } from "node:path";
 
-import { formatOf } from "../formats/index.ts";
-import { type MappedSpec, ProblemCode, type SpecProblem } from "../problems.ts";
-import { cacheDirectory, cacheKey, readCache, writeCache } from "./cache.ts";
+import { formatOf, unsupportedDocumentMessage } from "../formats/index.ts";
+import { ProblemCode, type SpecProblem } from "../problems.ts";
+import { createProjectCache, type ProjectCache } from "./cache.ts";
 import { type MapperOptions, parseOptions } from "./options.ts";
 import {
 	DiagnosticDirectivePolicy,
@@ -21,8 +21,25 @@ import {
 interface Project {
 	configFileName: string;
 	options: MapperOptions;
+	cache: ProjectCache;
 	/** Spec name -> file name, for `register`: two files may not register the same name. */
 	registered: Map<string, string>;
+}
+
+/** Whether two names are one file: the same path, or paths that differ only in case and reach one file. */
+function sameFile(a: string, b: string): boolean {
+	const left = resolve(a);
+	const right = resolve(b);
+	if (left === right) return true;
+	if (left.toLowerCase() !== right.toLowerCase()) return false;
+	// Whether case matters is a property of the volume, not of the platform: ask the file system.
+	try {
+		const [x, y] = [statSync(left, { bigint: true }), statSync(right, { bigint: true })];
+		return x.dev === y.dev && x.ino === y.ino;
+	} catch {
+		// Not both on disk, so not known to be one file.
+		return false;
+	}
 }
 
 export class Mapper {
@@ -47,6 +64,7 @@ export class Mapper {
 		this.#projects.set(projectHandle, {
 			configFileName,
 			options: parsed.options,
+			cache: createProjectCache({ configFileName, codeIdentity: this.#codeIdentity }),
 			registered: new Map(),
 		});
 		return parsed.diagnostics.length ? { optionDiagnostics: parsed.diagnostics } : {};
@@ -60,6 +78,7 @@ export class Mapper {
 		const project = this.#projects.get(projectHandle) ?? {
 			configFileName: "",
 			options: parseOptions(undefined).options,
+			cache: createProjectCache({ configFileName: "", codeIdentity: this.#codeIdentity }),
 			registered: new Map<string, string>(),
 		};
 		const spec = formatOf(fileName);
@@ -69,21 +88,32 @@ export class Mapper {
 					start: 0,
 					length: 0,
 					code: ProblemCode.UnsupportedDocument,
-					message:
-						"inspex reads files named <name>.openapi.jsonc; register only that extension for inspex.",
+					message: unsupportedDocumentMessage,
 				},
 			]);
 		}
-		const mapped = this.#map(project, content, () => spec.format.map(content, project.options));
+		const mapped = project.cache.getOrGenerate(
+			{
+				format: spec.format.suffix,
+				settings: JSON.stringify({ markers: project.options.readWriteMarkers }),
+				content,
+			},
+			() => spec.format.map(content, project.options),
+		);
 		const problems = [...mapped.problems];
 		let registration = "";
 		const { register } = project.options;
-		if (register && mapped.text !== undefined) {
+		if (register) {
 			const other = project.registered.get(spec.name);
-			if (other !== undefined && other !== fileName && existsSync(other)) {
+			if (mapped.text === undefined) {
+				// Release the registration if this file became unparseable so another valid file can take it.
+				if (other !== undefined && sameFile(other, fileName)) {
+					project.registered.delete(spec.name);
+				}
+			} else if (other !== undefined && !sameFile(other, fileName) && existsSync(other)) {
 				const show = (file: string): string =>
 					(project.configFileName
-						? relative(project.configFileName.replace(/[^/\\]*$/, ""), file)
+						? relative(dirname(project.configFileName), file)
 						: file
 					).replaceAll("\\", "/");
 				problems.push({
@@ -94,7 +124,7 @@ export class Mapper {
 				});
 			} else {
 				project.registered.set(spec.name, fileName);
-				registration = registrationText(fileName, spec.name, register);
+				registration = spec.format.registrationText({ fileName, name: spec.name, register });
 			}
 		}
 		const main: MappedOutput = {
@@ -105,37 +135,6 @@ export class Mapper {
 		};
 		return withProblems(main, registration, problems);
 	}
-
-	#map(project: Project, content: string, generate: () => MappedSpec): MappedSpec {
-		const directory = cacheDirectory(project.configFileName);
-		if (!directory) return generate();
-		const key = cacheKey(
-			this.#codeIdentity,
-			JSON.stringify({ markers: project.options.readWriteMarkers }),
-			content,
-		);
-		const cached = readCache(directory, key);
-		if (cached) return cached;
-		const mapped = generate();
-		writeCache(directory, key, mapped);
-		return mapped;
-	}
-}
-
-/** The module augmentation that registers a spec's types under its name. */
-export function registrationText(
-	fileName: string,
-	name: string,
-	register: NonNullable<MapperOptions["register"]>,
-): string {
-	const file = fileName.slice(Math.max(fileName.lastIndexOf("/"), fileName.lastIndexOf("\\")) + 1);
-	return `import type { paths, components, operations } from ${JSON.stringify(`./${file}`)};
-declare module ${JSON.stringify(register.module)} {
-interface ${register.interface} {
-${JSON.stringify(name)}: { paths: paths; components: components; operations: operations };
-}
-}
-`;
 }
 
 /**
