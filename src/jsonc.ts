@@ -22,46 +22,68 @@ export function parseJsonc(text: string): JsoncResult {
 	return { ok: false, error: { ...error, start: error.start + bom } };
 }
 
+export type JsoncRange = { start: number; length: number };
+
+const MAX_NESTING = 512;
+const literalToken = /(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)/y;
+
 /**
  * Replaces comments and trailing commas with spaces, keeping every offset and line break,
  * or returns undefined for an unterminated string or block comment.
  */
-export function stripJsonc(text: string): string | undefined {
+function stripJsonc(text: string): string | undefined {
 	// Ranges to blank, in text order: a trailing comma is found only after the comments behind it.
-	const blanks: [number, number][] = [];
+	const blanks: [start: number, end: number, multiline: boolean][] = [];
 	let pendingComma = -1;
+	// True right after `{`, `[`, `:`, or `,` so leading (`{,}`, `[,]`) or doubled (`[1,,]`) commas are not stripped.
+	let expectValue = false;
 	for (let i = 0; i < text.length; i++) {
 		const c = text.charCodeAt(i);
 		if (c === 0x22 /* " */) {
 			pendingComma = -1;
+			expectValue = false;
 			i = skipString(text, i);
 			if (i < 0) return undefined;
 		} else if (c === 0x2f /* / */ && text.charCodeAt(i + 1) === 0x2f) {
 			const end = lineEnd(text, i);
-			blanks.push([i, end]);
+			blanks.push([i, end, false]);
 			i = end - 1;
 		} else if (c === 0x2f && text.charCodeAt(i + 1) === 0x2a /* * */) {
 			const close = text.indexOf("*/", i + 2);
 			if (close < 0) return undefined;
-			blanks.push([i, close + 2]);
+			blanks.push([i, close + 2, true]);
 			i = close + 1;
-		} else if (c === 0x2c /* , */) {
-			pendingComma = i;
-		} else if (c === 0x7d /* } */ || c === 0x5d /* ] */) {
-			if (pendingComma >= 0) blanks.push([pendingComma, pendingComma + 1]);
+		} else if (c === 0x7b /* { */ || c === 0x5b /* [ */ || c === 0x3a /* : */) {
 			pendingComma = -1;
+			expectValue = true;
+		} else if (c === 0x2c /* , */) {
+			if (!expectValue) {
+				pendingComma = i;
+				expectValue = true;
+			} else {
+				pendingComma = -1;
+			}
+		} else if (c === 0x7d /* } */ || c === 0x5d /* ] */) {
+			if (pendingComma >= 0) blanks.push([pendingComma, pendingComma + 1, false]);
+			pendingComma = -1;
+			expectValue = false;
 		} else if (!isWhitespace(c)) {
 			pendingComma = -1;
+			expectValue = false;
 		}
 	}
 	blanks.sort((a, b) => a[0] - b[0]);
-	let out = "";
+	const parts: string[] = [];
 	let copied = 0;
-	for (const [start, end] of blanks) {
-		out += text.slice(copied, start) + text.slice(start, end).replaceAll(/[^\r\n]/g, " ");
+	for (const [start, end, multiline] of blanks) {
+		if (start > copied) parts.push(text.slice(copied, start));
+		parts.push(
+			multiline ? text.slice(start, end).replaceAll(/[^\r\n]/g, " ") : " ".repeat(end - start),
+		);
 		copied = end;
 	}
-	return out + text.slice(copied);
+	if (copied < text.length) parts.push(text.slice(copied));
+	return parts.join("");
 }
 
 /** Index of the closing quote of the string starting at `start`, or -1. */
@@ -103,6 +125,7 @@ class JsoncSyntaxError extends Error {
  */
 class Scanner {
 	pos = 0;
+	depth = 0;
 	readonly text: string;
 	readonly descend: (pointer: string[]) => boolean;
 	readonly visit: ((pointer: string[], start: number, length: number) => void) | undefined;
@@ -161,9 +184,8 @@ class Scanner {
 		else if (c === 0x5b /* [ */) this.members(pointer, wanted, 0x5d, false);
 		else if (c === 0x22) this.string();
 		else {
-			const literal = /^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)/.exec(
-				this.text.slice(start, start + 400),
-			);
+			literalToken.lastIndex = start;
+			const literal = literalToken.exec(this.text);
 			if (!literal) {
 				if (start >= this.text.length)
 					this.fail("Unexpected end of file: a value is missing.", start, 0);
@@ -176,37 +198,42 @@ class Scanner {
 
 	members(pointer: string[] | undefined, wanted: boolean, close: number, isObject: boolean): void {
 		const open = this.pos;
+		if (++this.depth > MAX_NESTING) this.fail("JSON nesting is too deep.", open);
 		this.pos++;
 		let index = 0;
-		for (;;) {
-			this.skipTrivia();
-			if (this.text.charCodeAt(this.pos) === close) {
-				this.pos++;
-				return;
-			}
-			if (this.pos >= this.text.length) {
-				this.fail(`Unexpected end of file: '${String.fromCharCode(close)}' is missing.`, open);
-			}
-			let key = String(index++);
-			if (isObject) {
-				if (this.text.charCodeAt(this.pos) !== 0x22)
-					this.fail("Expected a property name in double quotes.");
-				key = this.string();
+		try {
+			for (;;) {
 				this.skipTrivia();
-				if (this.text.charCodeAt(this.pos) !== 0x3a /* : */)
-					this.fail("Expected ':' after a property name.");
-				this.pos++;
-			}
-			this.value(wanted && pointer ? [...pointer, key] : undefined);
-			this.skipTrivia();
-			const next = this.text.charCodeAt(this.pos);
-			if (next === 0x2c) this.pos++;
-			else if (next !== close) {
+				if (this.text.charCodeAt(this.pos) === close) {
+					this.pos++;
+					return;
+				}
 				if (this.pos >= this.text.length) {
 					this.fail(`Unexpected end of file: '${String.fromCharCode(close)}' is missing.`, open);
 				}
-				this.fail(`Expected ',' or '${String.fromCharCode(close)}'.`);
+				let key = String(index++);
+				if (isObject) {
+					if (this.text.charCodeAt(this.pos) !== 0x22)
+						this.fail("Expected a property name in double quotes.");
+					key = this.string();
+					this.skipTrivia();
+					if (this.text.charCodeAt(this.pos) !== 0x3a /* : */)
+						this.fail("Expected ':' after a property name.");
+					this.pos++;
+				}
+				this.value(wanted && pointer ? [...pointer, key] : undefined);
+				this.skipTrivia();
+				const next = this.text.charCodeAt(this.pos);
+				if (next === 0x2c) this.pos++;
+				else if (next !== close) {
+					if (this.pos >= this.text.length) {
+						this.fail(`Unexpected end of file: '${String.fromCharCode(close)}' is missing.`, open);
+					}
+					this.fail(`Expected ',' or '${String.fromCharCode(close)}'.`);
+				}
 			}
+		} finally {
+			this.depth--;
 		}
 	}
 
@@ -232,19 +259,21 @@ function findSyntaxError(text: string): { message: string; start: number; length
 
 /**
  * Finds the ranges of the values at the given JSON pointers (as segment arrays) in one pass.
- * Pointers that do not exist in the text are missing from the result.
+ * Returns an array aligned with `pointers`, with `undefined` where a pointer does not exist.
  */
 export function locateJsonPointers(
 	text: string,
 	pointers: readonly (readonly string[])[],
-): Map<string, { start: number; length: number }> {
+): (JsoncRange | undefined)[] {
 	const wanted = new Set<string>();
 	const prefixes = new Set<string>();
-	for (const pointer of pointers) {
-		wanted.add(pointerKey(pointer));
+	const keys = pointers.map((pointer) => {
+		const key = pointerKey(pointer);
+		wanted.add(key);
 		for (let i = 0; i <= pointer.length; i++) prefixes.add(pointerKey(pointer.slice(0, i)));
-	}
-	const found = new Map<string, { start: number; length: number }>();
+		return key;
+	});
+	const found = new Map<string, JsoncRange>();
 	const bom = text.charCodeAt(0) === 0xfeff ? 1 : 0;
 	const scanner = new Scanner(
 		text,
@@ -258,9 +287,9 @@ export function locateJsonPointers(
 	try {
 		scanner.document();
 	} catch {}
-	return found;
+	return keys.map((key) => found.get(key));
 }
 
-export function pointerKey(pointer: readonly string[]): string {
+function pointerKey(pointer: readonly string[]): string {
 	return pointer.join("\0");
 }

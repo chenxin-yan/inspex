@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { locateJsonPointers, parseJsonc, pointerKey, stripJsonc } from "./jsonc.ts";
+import { locateJsonPointers, parseJsonc } from "./jsonc.ts";
 
 describe("parseJsonc", () => {
 	it("parses plain JSON", () => {
@@ -21,8 +21,13 @@ describe("parseJsonc", () => {
 		});
 	});
 
-	it("skips a byte order mark", () => {
+	it("skips a byte order mark and preserves error offsets past it", () => {
 		expect(parseJsonc('\uFEFF{ "a": 1, }')).toEqual({ ok: true, value: { a: 1 } });
+		const bad = '\uFEFF{\n\t"a": 1\n\t"b": 2\n}';
+		expect(parseJsonc(bad)).toEqual({
+			ok: false,
+			error: { message: "Expected ',' or '}'.", start: bad.indexOf('"b"'), length: 1 },
+		});
 	});
 
 	it("reports a syntax error with its offset", () => {
@@ -33,9 +38,30 @@ describe("parseJsonc", () => {
 		});
 	});
 
+	it("rejects leading and doubled commas instead of stripping them", () => {
+		for (const bad of ["{,}", "[,]", "{ /* c */ , }", "[1,,]", '{ "a": , }']) {
+			expect(parseJsonc(bad).ok).toBe(false);
+		}
+	});
+
+	it("handles deeply nested malformed JSONC without overflowing the stack", () => {
+		const result = parseJsonc("[".repeat(6000));
+		expect(result).toEqual({
+			ok: false,
+			error: { message: "JSON nesting is too deep.", start: 512, length: 1 },
+		});
+	});
+
+	it("parses numbers longer than 400 characters", () => {
+		const longNumber = `0.${"0".repeat(450)}1`;
+		const text = `{ "n": ${longNumber}, "a": "ok", }`;
+		expect(parseJsonc(text)).toEqual({ ok: true, value: { n: 0, a: "ok" } });
+	});
+
 	it.each([
 		["/* open", "Unterminated block comment."],
 		['{ "a": "open', "Unterminated string."],
+		['{ "a": "\\q" }', "Invalid string."],
 		['{ "a": 1', "Unexpected end of file: '}' is missing."],
 		["{ a: 1 }", "Expected a property name in double quotes."],
 		['{ "a": tru }', "Unexpected character 't': expected a value."],
@@ -47,25 +73,23 @@ describe("parseJsonc", () => {
 	});
 });
 
-describe("stripJsonc", () => {
-	it("keeps every offset and line break", () => {
-		const text = '{ "a": 1, // x\n "b": [2,], /* y\n */ }';
-		const stripped = stripJsonc(text) as string;
-		expect(stripped).toHaveLength(text.length);
-		expect(stripped.split("\n")).toHaveLength(3);
-		expect(JSON.parse(stripped)).toEqual({ a: 1, b: [2] });
-	});
-});
-
 describe("locateJsonPointers", () => {
-	it("finds values by pointer in one pass, skipping comments", () => {
-		const text = '{ /* "a": 0 */ "a": { "b/c": [10, { "d": "x" }] } }';
-		const found = locateJsonPointers(text, [["a", "b/c", "1", "d"], ["a"], ["missing"]]);
-		expect(found.get(pointerKey(["a", "b/c", "1", "d"]))).toEqual({
-			start: text.indexOf('"x"'),
-			length: 3,
-		});
-		expect(found.get(pointerKey(["a"]))?.start).toBe(text.indexOf('{ "b/c"'));
-		expect(found.has(pointerKey(["missing"]))).toBe(false);
+	it("finds values by pointer in one pass, skipping comments and trailing commas", () => {
+		const aObj = '{ "b/c": [10, { "d": "x", },], }';
+		const text = `{ /* "a": 0 */ "a": ${aObj}, }`;
+		const found = locateJsonPointers(text, [["a", "b/c", "1", "d"], ["a"], ["missing"], []]);
+		expect(found).toEqual([
+			{ start: text.indexOf('"x"'), length: 3 },
+			{ start: text.indexOf(aObj), length: aObj.length },
+			undefined,
+			{ start: 0, length: text.length },
+		]);
+	});
+
+	it("locates pointers accurately after BOM and >400-char numbers", () => {
+		const longNumber = `0.${"0".repeat(450)}1`;
+		const text = `\uFEFF{ "n": ${longNumber}, "target": "hit" }`;
+		const [range] = locateJsonPointers(text, [["target"]]);
+		expect(range).toEqual({ start: text.indexOf('"hit"'), length: 5 });
 	});
 });
