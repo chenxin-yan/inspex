@@ -12,12 +12,51 @@ describe("formatOf", () => {
 		expect(formatOf(fileName)?.name).toBe(name);
 	});
 
-	it.each(["/a/acme.openapi.yaml", "/a/acme.openapi.yml", "/a/acme.jsonc", "/a/acme.openapi.json"])(
-		"has no format for %s",
-		(fileName) => {
-			expect(formatOf(fileName)).toBeUndefined();
-		},
-	);
+	it.each([
+		"/a/acme.openapi.yaml",
+		"/a/acme.openapi.yml",
+		"/a/acme.jsonc",
+		"/a/acme.openapi.json",
+		".openapi.jsonc",
+		"/a/.openapi.jsonc",
+		"C:\\specs\\.openapi.jsonc",
+	])("has no format for %s", (fileName) => {
+		expect(formatOf(fileName)).toBeUndefined();
+	});
+
+	it("emits module augmentation registration text without shadowing interface names", () => {
+		const spec = formatOf("dir/billing.openapi.jsonc");
+		expect(spec).toBeDefined();
+		expect(
+			spec?.format.registrationText({
+				fileName: "dir/billing.openapi.jsonc",
+				name: spec.name,
+				register: { module: "@acme/client", interface: "Specs" },
+			}),
+		).toBe(
+			`import type { paths as $paths, components as $components, operations as $operations } from "./billing.openapi.jsonc";
+declare module "@acme/client" {
+interface Specs {
+"billing": { paths: $paths; components: $components; operations: $operations };
+}
+}
+`,
+		);
+		// Interface named `paths` or `$paths` must not shadow the imported type alias.
+		const pathsInterface = spec?.format.registrationText({
+			fileName: "dir/billing.openapi.jsonc",
+			name: spec.name,
+			register: { module: "@acme/client", interface: "paths" },
+		});
+		expect(pathsInterface).toContain('interface paths {\n"billing": { paths: $paths;');
+		const dollarPathsInterface = spec?.format.registrationText({
+			fileName: "dir/billing.openapi.jsonc",
+			name: spec.name,
+			register: { module: "@acme/client", interface: "$paths" },
+		});
+		expect(dollarPathsInterface).toContain("paths as $$paths");
+		expect(dollarPathsInterface).toContain('interface $paths {\n"billing": { paths: $$paths;');
+	});
 });
 
 describe("the .openapi.jsonc format", () => {

@@ -15,6 +15,12 @@ export const ProblemCode = {
 } as const;
 export type ProblemCode = (typeof ProblemCode)[keyof typeof ProblemCode];
 
+const problemCodes = new Set<number>(Object.values(ProblemCode));
+
+export function isProblemCode(value: unknown): value is ProblemCode {
+	return typeof value === "number" && problemCodes.has(value);
+}
+
 /** A problem located in the spec file. Offsets are UTF-16 indices into its content. */
 export interface SpecProblem {
 	start: number;

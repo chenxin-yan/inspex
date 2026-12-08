@@ -4,73 +4,37 @@
  */
 import { createHash } from "node:crypto";
 import {
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	symlinkSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, describe, expect, it, vi } from "vite-plus/test";
 
-import { cacheDirectory, cacheKey, readCache, writeCache } from "./cache.ts";
+import { type MappedSpec, ProblemCode } from "../problems.ts";
+import { createProjectCache } from "./cache.ts";
 
-const directory = mkdtempSync(join(tmpdir(), "inspex-cache-unit-"));
-afterAll(() => rmSync(directory, { recursive: true, force: true }));
+const root = mkdtempSync(join(tmpdir(), "inspex-cache-unit-"));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-it("keys by code, settings and content", () => {
-	const key = cacheKey("code", "settings", "content");
-	expect(key).toMatch(/^[0-9a-f]{64}$/);
-	expect(cacheKey("code", "settings", "content")).toBe(key);
-	expect(cacheKey("code2", "settings", "content")).not.toBe(key);
-	expect(cacheKey("code", "settings2", "content")).not.toBe(key);
-	expect(cacheKey("code", "settings", "content2")).not.toBe(key);
-	// The separator keeps the parts apart.
-	expect(cacheKey("code", "settingsc", "ontent")).not.toBe(key);
-});
-
-it("lives in node_modules/.cache/inspex beside tsconfig.json, and nowhere without one", () => {
-	expect(cacheDirectory(join("/p", "tsconfig.json"))).toBe(
-		join("/p", "node_modules", ".cache", "inspex"),
-	);
-	expect(cacheDirectory("")).toBeUndefined();
-});
-
-it("reads back what it wrote, leaving no temporary file", () => {
-	const spec = {
-		text: "export interface paths {}\n",
-		problems: [{ start: 1, length: 2, message: "m", code: 4 as const }],
+let projectSeq = 0;
+function makeProject(): { dir: string; configFileName: string; cacheDir: string } {
+	const dir = join(root, `p-${++projectSeq}`);
+	mkdirSync(dir, { recursive: true });
+	return {
+		dir,
+		configFileName: join(dir, "tsconfig.json"),
+		cacheDir: join(dir, "node_modules", ".cache", "inspex"),
 	};
-	writeCache(directory, "a", spec);
-	expect(readCache(directory, "a")).toEqual(spec);
-	writeCache(directory, "b", { text: undefined, problems: [] });
-	expect(readCache(directory, "b")).toEqual({ text: undefined, problems: [] });
-	expect(readdirSync(directory).toSorted()).toEqual(["a.json", "b.json"]);
-});
-
-it("ignores an entry whose declarations were altered but still parse", () => {
-	const spec = { text: "export interface paths {}\n", problems: [] };
-	writeCache(directory, "altered", spec);
-	const file = join(directory, "altered.json");
-	writeFileSync(
-		file,
-		readFileSync(file, "utf8").replace("export interface paths {}", "export type planted = 1;"),
-	);
-	expect(readCache(directory, "altered")).toBeUndefined();
-});
-
-it("checks the stored text itself, so even an equivalent re-serialization is a miss", () => {
-	writeCache(directory, "spaced", { text: "export {};\n", problems: [] });
-	const file = join(directory, "spaced.json");
-	const stored = readFileSync(file, "utf8");
-	const end = stored.lastIndexOf("}");
-	writeFileSync(file, `${stored.slice(0, end)} ${stored.slice(end)}`);
-	expect(readCache(directory, "spaced")).toBeUndefined();
-});
+}
 
 /** An entry in the stored format: a header line with the key and the payload's checksum, then the payload. */
 function entryText(key: string, payload: string): string {
@@ -78,29 +42,191 @@ function entryText(key: string, payload: string): string {
 	return `${JSON.stringify({ key, checksum })}\n${payload}`;
 }
 
+function keyFor(codeIdentity: string, format: string, settings: string, content: string): string {
+	return createHash("sha256")
+		.update(`${codeIdentity}\0${format}\0${settings}\0`)
+		.update(content)
+		.digest("hex");
+}
+
+it("lives in node_modules/.cache/inspex beside tsconfig.json, and passes through without one", () => {
+	const { configFileName, cacheDir } = makeProject();
+	const cached = createProjectCache({ configFileName, codeIdentity: "v1" });
+	expect(cached.directory).toBe(cacheDir);
+
+	const uncached = createProjectCache({ configFileName: "", codeIdentity: "v1" });
+	expect(uncached.directory).toBeUndefined();
+	const generate = vi.fn<() => MappedSpec>(() => ({ text: "export {};\n", problems: [] }));
+	expect(
+		uncached.getOrGenerate({ format: ".openapi.jsonc", settings: "s", content: "c" }, generate),
+	).toEqual({
+		text: "export {};\n",
+		problems: [],
+	});
+	expect(
+		uncached.getOrGenerate({ format: ".openapi.jsonc", settings: "s", content: "c" }, generate),
+	).toEqual({
+		text: "export {};\n",
+		problems: [],
+	});
+	expect(generate).toHaveBeenCalledTimes(2);
+});
+
+it("keys by codeIdentity, format, settings, and content, leaving no temporary file", () => {
+	const { configFileName, cacheDir } = makeProject();
+	const cache = createProjectCache({ configFileName, codeIdentity: "code" });
+	const spec: MappedSpec = {
+		text: "export interface paths {}\n",
+		problems: [{ start: 1, length: 2, message: "m", code: ProblemCode.UnresolvableRef }],
+	};
+	const gen = vi.fn<() => MappedSpec>(() => spec);
+
+	expect(
+		cache.getOrGenerate(
+			{ format: ".openapi.jsonc", settings: "settings", content: "content" },
+			gen,
+		),
+	).toEqual(spec);
+	expect(
+		cache.getOrGenerate(
+			{ format: ".openapi.jsonc", settings: "settings", content: "content" },
+			gen,
+		),
+	).toEqual(spec);
+	expect(gen).toHaveBeenCalledTimes(1);
+
+	// Changing any part of the key misses the cache.
+	cache.getOrGenerate({ format: ".other", settings: "settings", content: "content" }, gen);
+	cache.getOrGenerate({ format: ".openapi.jsonc", settings: "settings2", content: "content" }, gen);
+	cache.getOrGenerate({ format: ".openapi.jsonc", settings: "settings", content: "content2" }, gen);
+	// Separator prevents boundary collision between settings and content.
+	cache.getOrGenerate({ format: ".openapi.jsonc", settings: "settingsc", content: "ontent" }, gen);
+	expect(gen).toHaveBeenCalledTimes(5);
+
+	const otherCode = createProjectCache({ configFileName, codeIdentity: "code2" });
+	otherCode.getOrGenerate(
+		{ format: ".openapi.jsonc", settings: "settings", content: "content" },
+		gen,
+	);
+	expect(gen).toHaveBeenCalledTimes(6);
+
+	expect(readdirSync(cacheDir).every((f) => /^[0-9a-f]{64}\.json$/.test(f))).toBe(true);
+});
+
+it("does not cache failed parses (text === undefined)", () => {
+	const { configFileName, cacheDir } = makeProject();
+	const cache = createProjectCache({ configFileName, codeIdentity: "v1" });
+	const failed: MappedSpec = {
+		text: undefined,
+		problems: [{ start: 0, length: 1, message: "bad", code: ProblemCode.InvalidSyntax }],
+	};
+	const gen = vi.fn<() => MappedSpec>(() => failed);
+
+	expect(
+		cache.getOrGenerate({ format: ".openapi.jsonc", settings: "s", content: "{" }, gen),
+	).toEqual(failed);
+	expect(
+		cache.getOrGenerate({ format: ".openapi.jsonc", settings: "s", content: "{" }, gen),
+	).toEqual(failed);
+	expect(gen).toHaveBeenCalledTimes(2);
+	expect(existsSync(cacheDir)).toBe(false);
+});
+
+it("ignores an entry whose declarations were altered or re-serialized", () => {
+	const { configFileName, cacheDir } = makeProject();
+	const cache = createProjectCache({ configFileName, codeIdentity: "v1" });
+	const req = { format: ".openapi.jsonc", settings: "s", content: "c" };
+	const spec: MappedSpec = { text: "export interface paths {}\n", problems: [] };
+	const gen = vi.fn<() => MappedSpec>(() => spec);
+
+	cache.getOrGenerate(req, gen);
+	const [name] = readdirSync(cacheDir);
+	expect(name).toBeDefined();
+	const file = join(cacheDir, name ?? "");
+
+	// Altered declarations
+	writeFileSync(
+		file,
+		readFileSync(file, "utf8").replace("export interface paths {}", "export type planted = 1;"),
+	);
+	expect(cache.getOrGenerate(req, gen)).toEqual(spec);
+	expect(gen).toHaveBeenCalledTimes(2);
+
+	// Equivalent re-serialization with extra whitespace
+	const stored = readFileSync(file, "utf8");
+	const end = stored.lastIndexOf("}");
+	writeFileSync(file, `${stored.slice(0, end)} ${stored.slice(end)}`);
+	expect(cache.getOrGenerate(req, gen)).toEqual(spec);
+	expect(gen).toHaveBeenCalledTimes(3);
+});
+
 it("treats a deeply nested payload as a miss, whatever its checksum", () => {
+	const { configFileName, cacheDir } = makeProject();
+	const cache = createProjectCache({ configFileName, codeIdentity: "v1" });
+	const req = { format: ".openapi.jsonc", settings: "s", content: "deep" };
+	const key = keyFor("v1", req.format, req.settings, req.content);
+	mkdirSync(cacheDir, { recursive: true });
+	const file = join(cacheDir, `${key}.json`);
 	const payload = `{"text":null,"problems":${"[".repeat(20_000)}${"]".repeat(20_000)}}`;
-	writeFileSync(join(directory, "deep.json"), `{"key":"deep","checksum":"wrong"}\n${payload}`);
-	expect(readCache(directory, "deep")).toBeUndefined();
-	writeFileSync(join(directory, "deep.json"), entryText("deep", payload));
-	expect(readCache(directory, "deep")).toBeUndefined();
+	const gen = vi.fn<() => MappedSpec>(() => ({ text: "export {};\n", problems: [] }));
+
+	writeFileSync(file, `{"key":"${key}","checksum":"wrong"}\n${payload}`);
+	cache.getOrGenerate(req, gen);
+	expect(gen).toHaveBeenCalledTimes(1);
+
+	writeFileSync(file, entryText(key, payload));
+	cache.getOrGenerate(req, gen);
+	expect(gen).toHaveBeenCalledTimes(2);
 });
 
 it.each([
-	["missing", undefined],
-	["corrupt", "{ not json"],
-	// Each of these is a valid entry but for one thing, so only that check turns it away.
-	["another key", entryText("other", '{"text":"","problems":[]}')],
-	["a wrong shape", entryText("a wrong shape", '{"text":1,"problems":[]}')],
-	["a wrong problem", entryText("a wrong problem", '{"text":"","problems":[{"start":"0"}]}')],
-])("ignores an entry that is %s", (name, content) => {
-	if (content !== undefined) writeFileSync(join(directory, `${name}.json`), content);
-	expect(readCache(directory, name)).toBeUndefined();
+	["corrupt", () => "{ not json"],
+	["another key", () => entryText("0".repeat(64), '{"text":"","problems":[]}')],
+	["a wrong shape", (key: string) => entryText(key, '{"text":1,"problems":[]}')],
+	[
+		"a wrong problem shape",
+		(key: string) => entryText(key, '{"text":"","problems":[{"start":"0"}]}'),
+	],
+	[
+		"an unknown ProblemCode",
+		(key: string) =>
+			entryText(key, '{"text":"","problems":[{"start":0,"length":1,"message":"x","code":999}]}'),
+	],
+	[
+		"a negative problem offset",
+		(key: string) =>
+			entryText(key, '{"text":"","problems":[{"start":-1,"length":1,"message":"x","code":4}]}'),
+	],
+])("ignores an entry with %s", (_label, makeContent) => {
+	const { configFileName, cacheDir } = makeProject();
+	const cache = createProjectCache({ configFileName, codeIdentity: "v1" });
+	const req = { format: ".openapi.jsonc", settings: "s", content: "bad" };
+	const key = keyFor("v1", req.format, req.settings, req.content);
+	mkdirSync(cacheDir, { recursive: true });
+	writeFileSync(join(cacheDir, `${key}.json`), makeContent(key));
+
+	const fresh: MappedSpec = { text: "export type ok = 1;\n", problems: [] };
+	const gen = vi.fn<() => MappedSpec>(() => fresh);
+	expect(cache.getOrGenerate(req, gen)).toEqual(fresh);
+	expect(gen).toHaveBeenCalledTimes(1);
 });
 
-it("reads an entry written in the stored format", () => {
-	writeFileSync(join(directory, "valid.json"), entryText("valid", '{"text":"","problems":[]}'));
-	expect(readCache(directory, "valid")).toEqual({ text: "", problems: [] });
+it("prunes oldest entries when exceeding maxEntries or maxBytes", () => {
+	const { configFileName, cacheDir } = makeProject();
+	const cache = createProjectCache({ configFileName, codeIdentity: "v1", maxEntries: 2 });
+	const make = (n: number): MappedSpec => ({ text: `export type T${n} = ${n};\n`, problems: [] });
+
+	cache.getOrGenerate({ format: ".openapi.jsonc", settings: "s", content: "1" }, () => make(1));
+	const [first] = readdirSync(cacheDir);
+	const old = new Date("2000-01-01T00:00:00Z");
+	utimesSync(join(cacheDir, first ?? ""), old, old);
+
+	cache.getOrGenerate({ format: ".openapi.jsonc", settings: "s", content: "2" }, () => make(2));
+	cache.getOrGenerate({ format: ".openapi.jsonc", settings: "s", content: "3" }, () => make(3));
+
+	const remaining = readdirSync(cacheDir);
+	expect(remaining).toHaveLength(2);
+	expect(remaining).not.toContain(first);
 });
 
 /** Creates a symbolic link, or reports that this host does not allow it (Windows without the privilege). */
@@ -115,39 +241,53 @@ function link(target: string, path: string, type: "file" | "junction"): boolean 
 }
 
 describe("symbolic links", () => {
-	const spec = { text: "export interface paths {}\n", problems: [] };
+	const spec: MappedSpec = { text: "export interface paths {}\n", problems: [] };
 
-	it("never writes through a link at the temporary file name", ({ skip }) => {
-		const victim = join(directory, "victim.txt");
-		writeFileSync(victim, "untouched");
-		// The name the temporary file had when it was derived from the process id alone.
-		if (!link(victim, join(directory, `pid.json.${process.pid}.tmp`), "file")) skip();
-		writeCache(directory, "pid", spec);
-		expect(readFileSync(victim, "utf8")).toBe("untouched");
-		expect(readCache(directory, "pid")).toEqual(spec);
+	it("never writes through a link at the entry path", ({ skip }) => {
+		const { configFileName, cacheDir } = makeProject();
+		const elsewhere = mkdtempSync(join(tmpdir(), "inspex-cache-elsewhere-"));
+		try {
+			const req = { format: ".openapi.jsonc", settings: "s", content: "linked" };
+			const key = keyFor("v1", req.format, req.settings, req.content);
+			const target = join(elsewhere, `${key}.json`);
+			const before = entryText(
+				key,
+				JSON.stringify({ text: "export type other = 1;\n", problems: [] }),
+			);
+			writeFileSync(target, before);
+			mkdirSync(cacheDir, { recursive: true });
+			if (!link(target, join(cacheDir, `${key}.json`), "file")) skip();
+
+			const cache = createProjectCache({ configFileName, codeIdentity: "v1" });
+			const gen = vi.fn<() => MappedSpec>(() => spec);
+			expect(cache.getOrGenerate(req, gen)).toEqual(spec);
+			expect(gen).toHaveBeenCalledTimes(1);
+			expect(readFileSync(target, "utf8")).toBe(before);
+		} finally {
+			rmSync(elsewhere, { recursive: true, force: true });
+		}
 	});
 
-	it("does not use an entry that is a link", ({ skip }) => {
+	it("refuses to use a cache directory or .cache ancestor that is a link", ({ skip }) => {
 		const elsewhere = mkdtempSync(join(tmpdir(), "inspex-cache-elsewhere-"));
-		writeCache(elsewhere, "linked", spec);
-		const target = join(elsewhere, "linked.json");
-		const before = readFileSync(target, "utf8");
-		if (!link(target, join(directory, "linked.json"), "file")) skip();
-		expect(readCache(directory, "linked")).toBeUndefined();
-		writeCache(directory, "linked", { text: "export type changed = 1;\n", problems: [] });
-		expect(readFileSync(target, "utf8")).toBe(before);
-		rmSync(elsewhere, { recursive: true, force: true });
-	});
+		try {
+			// Case 1: `node_modules/.cache/inspex` is a symlink
+			const p1 = makeProject();
+			mkdirSync(join(p1.dir, "node_modules", ".cache"), { recursive: true });
+			if (!link(elsewhere, p1.cacheDir, "junction")) skip();
+			const cache1 = createProjectCache({ configFileName: p1.configFileName, codeIdentity: "v1" });
+			cache1.getOrGenerate({ format: ".openapi.jsonc", settings: "s", content: "a" }, () => spec);
+			expect(readdirSync(elsewhere)).toEqual([]);
 
-	it("does not use a cache directory that is a link", ({ skip }) => {
-		const elsewhere = mkdtempSync(join(tmpdir(), "inspex-cache-elsewhere-"));
-		writeCache(elsewhere, "inside", spec);
-		const linked = join(directory, "linked-dir");
-		mkdirSync(directory, { recursive: true });
-		if (!link(elsewhere, linked, "junction")) skip();
-		expect(readCache(linked, "inside")).toBeUndefined();
-		writeCache(linked, "new", spec);
-		expect(readdirSync(elsewhere)).toEqual(["inside.json"]);
-		rmSync(elsewhere, { recursive: true, force: true });
+			// Case 2: `node_modules/.cache` itself is a symlink (checked before mkdirSync)
+			const p2 = makeProject();
+			mkdirSync(join(p2.dir, "node_modules"), { recursive: true });
+			if (!link(elsewhere, join(p2.dir, "node_modules", ".cache"), "junction")) skip();
+			const cache2 = createProjectCache({ configFileName: p2.configFileName, codeIdentity: "v1" });
+			cache2.getOrGenerate({ format: ".openapi.jsonc", settings: "s", content: "b" }, () => spec);
+			expect(readdirSync(elsewhere)).toEqual([]);
+		} finally {
+			rmSync(elsewhere, { recursive: true, force: true });
+		}
 	});
 });

@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 
 import { afterAll, expect, it, vi } from "vite-plus/test";
 
-import { writeCache } from "./cache.ts";
+import { createProjectCache } from "./cache.ts";
 import { Mapper } from "./mapper.ts";
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -38,10 +38,20 @@ afterAll(() => {
 const unsupported = process.platform === "win32" || process.getuid?.() === 0;
 
 it.skipIf(unsupported)("ignores a write whose rename and cleanup both fail", () => {
-	const directory = join(work, "cache");
-	expect(() => writeCache(directory, "k", { text: "export {};\n", problems: [] })).not.toThrow();
+	const project = join(work, "unit");
+	fs.mkdirSync(project, { recursive: true });
+	const cache = createProjectCache({
+		configFileName: join(project, "tsconfig.json"),
+		codeIdentity: "test",
+	});
+	expect(() =>
+		cache.getOrGenerate({ format: ".openapi.jsonc", settings: "s", content: "c" }, () => ({
+			text: "export {};\n",
+			problems: [],
+		})),
+	).not.toThrow();
 	// The temporary file could not be removed either; the next successful write replaces the entry.
-	expect(readdirSync(directory).filter((f) => f.endsWith(".tmp"))).toHaveLength(1);
+	expect(readdirSync(cache.directory ?? "").filter((f) => f.endsWith(".tmp"))).toHaveLength(1);
 });
 
 it.skipIf(unsupported)("returns the right declarations when the cache cannot be written", () => {
