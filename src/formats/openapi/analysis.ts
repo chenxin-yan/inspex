@@ -282,9 +282,11 @@ function scanDiscriminators(doc: Json): {
 		const mapping = new Map<PointerKey, DiscriminatorMappingEntry>();
 		for (const item of node.oneOf) {
 			if (isObject(item) && typeof item.$ref === "string") {
-				const key = refToPointerKey(item.$ref);
-				const value = item.$ref.split("/").pop();
-				if (key && value) {
+				// The decoded name, not the $ref's spelling of it (`%44og`, `a~1b`).
+				const pointer = parsePointer(item.$ref);
+				const value = pointer?.at(-1);
+				if (pointer && value) {
+					const key = toPointerKey(pointer);
 					const existing = mapping.get(key);
 					if (!existing) mapping.set(key, { kind: "inferred", ref: item.$ref, value });
 				}

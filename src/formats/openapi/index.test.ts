@@ -205,6 +205,44 @@ describe("limits inherited from openapi-typescript", () => {
 	});
 });
 
+it("tags only component schemas with an inherited discriminator, by their decoded name", () => {
+	const extendsPet = () => ({ allOf: [{ $ref: "#/components/schemas/Pet" }] });
+	const { text, problems } = generateOpenApiTypes(
+		doc({
+			components: {
+				schemas: {
+					Pet: {
+						type: "object",
+						required: ["kind"],
+						properties: { kind: { type: "string" } },
+						discriminator: { propertyName: "kind" },
+					},
+					// An inline schema has no name: a tag from `Pets` beside its own `kind` would make it `never`.
+					Pets: {
+						type: "array",
+						items: { ...extendsPet(), properties: { kind: { const: "cat" } } },
+					},
+					"50%": extendsPet(),
+					// One segment that reads as three: `a`, `properties`, `b`.
+					"a\0properties\0b": extendsPet(),
+					a: { type: "object", properties: { b: { anyOf: [{ type: "string" }] } } },
+					Dog: { type: "object" },
+					Animal: {
+						oneOf: [{ $ref: "#/components/schemas/%44og" }],
+						discriminator: { propertyName: "species" },
+					},
+				},
+			},
+		}),
+	);
+	expect(problems).toEqual([]);
+	expect(text).toContain('kind?: "cat";');
+	expect(text).not.toContain('kind: "Pets";');
+	expect(text).toContain('kind: "50%";');
+	expect(text).not.toContain('kind: "b";');
+	expect(text).toContain('species: "Dog";');
+});
+
 it("exports the read/write helpers only with readWriteMarkers", () => {
 	const input = () =>
 		doc({

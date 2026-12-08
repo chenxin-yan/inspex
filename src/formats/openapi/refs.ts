@@ -61,7 +61,8 @@ function asPointerKey(_raw: string): _raw is PointerKey {
 
 /** Canonical branded key for a decoded JSON pointer segment sequence. */
 export function toPointerKey(pointer: readonly string[]): PointerKey {
-	const key = pointer.join("\0");
+	// Not a join: a separator can occur in a segment, and two pointers would then share a key.
+	const key = JSON.stringify(pointer);
 	if (!asPointerKey(key)) throw new Error("Unreachable");
 	return key;
 }

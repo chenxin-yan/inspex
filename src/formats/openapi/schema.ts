@@ -24,6 +24,7 @@ import {
 	reachesSchema,
 	resolvePointer,
 	resolveRefLoosely,
+	segments,
 	toPointerKey,
 } from "./refs.ts";
 import {
@@ -264,12 +265,17 @@ export class SchemaEmitter {
 		}
 
 		const members: string[] = [];
-		if (schema.allOf || schema.anyOf) {
-			const discriminator =
-				!schema.discriminator &&
-				!this.#ctx.analysis.isDiscriminatorHandledLocation(location) &&
-				this.#ctx.analysis.discriminatorAtLocation(location);
-			if (discriminator) members.push(discriminatorProperty(discriminator, path));
+		if ((schema.allOf || schema.anyOf) && !schema.discriminator) {
+			// As upstream, only a component schema is tagged: `path` names the enclosing component for an
+			// inline schema (`items`, a property), which would get that component's tag.
+			const component = componentOf(segments(location));
+			if (
+				component?.kind === "schemas" &&
+				!this.#ctx.analysis.isDiscriminatorHandledLocation(location)
+			) {
+				const discriminator = this.#ctx.analysis.discriminatorAtLocation(location);
+				if (discriminator) members.push(discriminatorProperty(discriminator, component.name));
+			}
 		}
 		const properties = isObject(schema.properties) ? schema.properties : {};
 		const additional = schema.additionalProperties;
@@ -443,8 +449,8 @@ function allOfDiscriminator(analysis: DocumentAnalysis, item: unknown): Discrimi
 	return parseDiscriminator(item.discriminator);
 }
 
-function discriminatorProperty(discriminator: Discriminator, path: string): string {
-	let value = lastSegment(path);
+function discriminatorProperty(discriminator: Discriminator, name: string): string {
+	let value = name;
 	if (discriminator.mapping) {
 		const match = Object.entries(discriminator.mapping).find(([, v]) =>
 			v.startsWith("#") ? lastSegment(v) === value : v === value,
