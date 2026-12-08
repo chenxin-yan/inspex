@@ -1,0 +1,13 @@
+// `items: false` allows no element: upstream reads the falsy schema as absent and emits `unknown[]`.
+// `items` that is a tuple constant: upstream emits the tuple itself, not an array of it.
+{
+	"openapi": "3.1.0",
+	"info": { "title": "array items", "version": "1" },
+	"paths": {},
+	"components": {
+		"schemas": {
+			"Empty": { "type": "array", "items": false },
+			"Pairs": { "type": "array", "items": { "const": [1, 2] } }
+		}
+	}
+}

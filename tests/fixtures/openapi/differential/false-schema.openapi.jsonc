@@ -1,0 +1,21 @@
+// `schema: false` on a parameter, a header and a media type: nothing is valid there. Upstream reads the
+// falsy schema as absent: the parameter is `string`, the header and the body `unknown`.
+{
+	"openapi": "3.1.0",
+	"info": { "title": "false schema", "version": "1" },
+	"paths": {
+		"/x": {
+			"get": {
+				"operationId": "getX",
+				"parameters": [{ "name": "q", "in": "query", "schema": false }],
+				"responses": {
+					"200": {
+						"description": "ok",
+						"headers": { "X-Never": { "schema": false } },
+						"content": { "application/json": { "schema": false } }
+					}
+				}
+			}
+		}
+	}
+}

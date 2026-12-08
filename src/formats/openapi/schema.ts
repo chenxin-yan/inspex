@@ -60,7 +60,17 @@ export class SchemaEmitter {
 	readonly #inlining = new Set<PointerKey>();
 	readonly #componentKeys = new Map<string, Keys>();
 	readonly #pointerKeys = new Map<PointerKey, Keys>();
+	/**
+	 * Inlined schemas by pointer, with the number of expansions each took. Only those that met no cycle and
+	 * no limit: such a type depends on its pointer alone, not on where it was asked for.
+	 */
+	readonly #inlined = new Map<PointerKey, { type: Type; expansions: number }>();
+	/** Expansions under the outermost `$ref` being inlined; a reused one counts as many as it took. */
 	#inlineExpansions = 0;
+	/** How many expansions a cycle or the limit has cut short. */
+	#cutExpansions = 0;
+	/** How many key walks `seen` has cut short: a walk during which it grows is right only on its own path. */
+	#cutKeyWalks = 0;
 	#usesWithRequired = false;
 
 	constructor(ctx: Context) {
@@ -115,6 +125,7 @@ export class SchemaEmitter {
 		if (place === "schema" && !component && reachesSchema(this.#ctx.doc, pointer)) {
 			const key = toPointerKey(pointer);
 			if (this.#inlining.has(key)) {
+				this.#cutExpansions++;
 				this.#ctx.report(
 					location,
 					ProblemCode.RefCycle,
@@ -122,7 +133,11 @@ export class SchemaEmitter {
 				);
 				return UNKNOWN;
 			}
-			if (this.#inlineExpansions >= maxInlineExpansions) {
+			// The limit is on what one $ref expands into (the size of its type), not on how many a document has.
+			if (!this.#inlining.size) this.#inlineExpansions = 0;
+			const inlined = this.#inlined.get(key);
+			if (this.#inlineExpansions + (inlined?.expansions ?? 1) > maxInlineExpansions) {
+				this.#cutExpansions++;
 				this.#ctx.report(
 					location,
 					ProblemCode.UnsupportedRef,
@@ -130,14 +145,23 @@ export class SchemaEmitter {
 				);
 				return UNKNOWN;
 			}
-			this.#inlineExpansions++;
+			if (inlined) {
+				this.#inlineExpansions += inlined.expansions;
+				return inlined.type;
+			}
+			const before = this.#inlineExpansions++;
+			const cut = this.#cutExpansions;
 			this.#inlining.add(key);
 			try {
-				return this.schemaType(
+				const type = this.schemaType(
 					target,
 					`#/${pointer.map(escapePointer).join("/")}`,
 					at(undefined, ...pointer),
 				);
+				if (cut === this.#cutExpansions) {
+					this.#inlined.set(key, { type, expansions: this.#inlineExpansions - before });
+				}
+				return type;
 			} finally {
 				this.#inlining.delete(key);
 			}
@@ -251,7 +275,8 @@ export class SchemaEmitter {
 	}
 
 	#schemaCore(schema: Json, path: string, location: Location): Type | undefined {
-		const { type } = schema;
+		// A type array of one is that type, spelled differently.
+		const type = isArray(schema.type) && schema.type.length === 1 ? schema.type[0] : schema.type;
 		if (type) {
 			if (type === "null") return NULL;
 			if (type === "string") return STRING;
@@ -260,9 +285,15 @@ export class SchemaEmitter {
 			if (type === "array") return this.#arrayType(schema, path, location);
 			if (isArray(type)) {
 				const oneOf = isArray(schema.oneOf) ? schema.oneOf : undefined;
-				// An object with no shape of its own is one of its `anyOf` members: a record beside them admits `{}`.
+				// What an object with no shape of its own adds to the union: any object where allOf or oneOf then
+				// narrow it (a record would add an index signature to them); nothing beside `anyOf`, whose members
+				// are the alternatives (a record beside them admits `{}`); a record on its own.
 				const shapeless =
-					schema.anyOf && !schema.allOf ? undefined : atom("Record<string, unknown>");
+					schema.allOf || schema.oneOf
+						? atom("object")
+						: schema.anyOf
+							? undefined
+							: atom("Record<string, unknown>");
 				let dropped = false;
 				const members: Type[] = [];
 				for (const t of type) {
@@ -287,6 +318,8 @@ export class SchemaEmitter {
 		}
 
 		const members: string[] = [];
+		const properties = isObject(schema.properties) ? schema.properties : {};
+		const required = new Set<unknown>(isArray(schema.required) ? schema.required : []);
 		if ((schema.allOf || schema.anyOf) && !schema.discriminator) {
 			// As upstream, a schema is tagged only where it is emitted under its own pointer (a component, a
 			// `$defs` entry): the `path` of an inline schema (`items`, a property) is its parent's, whose name
@@ -296,9 +329,16 @@ export class SchemaEmitter {
 				path === formatPointer(pointer) &&
 				!this.#ctx.analysis.isDiscriminatorHandledLocation(location) &&
 				this.#ctx.analysis.discriminatorAtLocation(location);
-			if (discriminator) members.push(discriminatorProperty(discriminator, pointer));
+			if (discriminator) {
+				// A schema that declares the property says itself what its tag is. Upstream emits both members,
+				// which does not compile.
+				if (Object.hasOwn(properties, discriminator.propertyName)) {
+					required.add(discriminator.propertyName);
+				} else {
+					members.push(discriminatorProperty(discriminator, pointer));
+				}
+			}
 		}
-		const properties = isObject(schema.properties) ? schema.properties : {};
 		const additional = schema.additionalProperties;
 		const patterns = isObject(schema.patternProperties) ? schema.patternProperties : undefined;
 		const hasAdditional = additional === true || isObject(additional);
@@ -307,7 +347,6 @@ export class SchemaEmitter {
 		if (!(Object.keys(properties).length || hasAdditional || hasPatterns || hasDefs)) {
 			return members.length ? objectType(members) : undefined;
 		}
-		const required = new Set<unknown>(isArray(schema.required) ? schema.required : []);
 		for (const [name, value] of Object.entries(properties)) {
 			const propertyLocation = at(location, "properties", name);
 			if (!isObject(value) && typeof value !== "boolean") {
@@ -400,7 +439,11 @@ export class SchemaEmitter {
 	}
 
 	#emittedKeys(schema: unknown, seen: Set<unknown>): Keys {
-		if (!isObject(schema) || seen.has(schema)) return noKeys;
+		if (!isObject(schema)) return noKeys;
+		if (seen.has(schema)) {
+			this.#cutKeyWalks++;
+			return noKeys;
+		}
 		seen.add(schema);
 		try {
 			if ("$ref" in schema) {
@@ -418,16 +461,18 @@ export class SchemaEmitter {
 						(isObject(schemas) && Object.hasOwn(schemas, component.name)
 							? schemas[component.name]
 							: undefined);
+					const cut = this.#cutKeyWalks;
 					const keys = this.#emittedKeys(target, seen);
-					this.#componentKeys.set(component.name, keys);
+					if (cut === this.#cutKeyWalks) this.#componentKeys.set(component.name, keys);
 					return keys;
 				}
 				if (pointer && !component && reachesSchema(this.#ctx.doc, pointer)) {
 					const key = toPointerKey(pointer);
 					const cached = this.#pointerKeys.get(key);
 					if (cached) return cached;
+					const cut = this.#cutKeyWalks;
 					const keys = this.#emittedKeys(resolvePointer(this.#ctx.doc, pointer), seen);
-					this.#pointerKeys.set(key, keys);
+					if (cut === this.#cutKeyWalks) this.#pointerKeys.set(key, keys);
 					return keys;
 				}
 				return noKeys;

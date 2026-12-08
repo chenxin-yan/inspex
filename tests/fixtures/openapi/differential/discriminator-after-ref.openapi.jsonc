@@ -1,0 +1,21 @@
+// A schema whose `allOf` names an ordinary schema before the discriminated base. Upstream stops looking at
+// the first $ref: the base's `kind` is omitted and nothing replaces it. inspex looks at every member.
+{
+	"openapi": "3.1.0",
+	"info": { "title": "discriminator after ref", "version": "1" },
+	"paths": {},
+	"components": {
+		"schemas": {
+			"Named": { "type": "object", "properties": { "name": { "type": "string" } } },
+			"Pet": {
+				"type": "object",
+				"required": ["kind"],
+				"properties": { "kind": { "type": "string" } },
+				"discriminator": { "propertyName": "kind" }
+			},
+			"Cat": {
+				"allOf": [{ "$ref": "#/components/schemas/Named" }, { "$ref": "#/components/schemas/Pet" }]
+			}
+		}
+	}
+}

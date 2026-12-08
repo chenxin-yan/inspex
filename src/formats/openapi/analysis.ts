@@ -318,6 +318,24 @@ function scanDiscriminators(doc: Json): {
 
 	if (!discriminators.size) return { discriminators, handled };
 
+	// A base's mapped values by the schema they map to, built once: every child of the base asks.
+	const mappedByTarget = new Map<Discriminator, Map<PointerKey, string[]>>();
+	const mappedValuesOf = (base: Discriminator, target: PointerKey): string[] => {
+		let byTarget = mappedByTarget.get(base);
+		if (!byTarget) {
+			byTarget = new Map();
+			for (const [value, mappedRef] of Object.entries(base.mapping ?? {})) {
+				const key = refToPointerKey(mappedRef);
+				if (!key) continue;
+				const values = byTarget.get(key);
+				if (values) values.push(value);
+				else byTarget.set(key, [value]);
+			}
+			mappedByTarget.set(base, byTarget);
+		}
+		return byTarget.get(target) ?? [];
+	};
+
 	walkObjects(doc, [], (node, pathSegments) => {
 		if (!isArray(node.allOf)) return;
 		const currentKey = toPointerKey(pathSegments);
@@ -326,21 +344,17 @@ function scanDiscriminators(doc: Json): {
 				const baseKey = typeof item.$ref === "string" ? refToPointerKey(item.$ref) : undefined;
 				const base = baseKey ? discriminators.get(baseKey) : undefined;
 				if (!base) continue;
-				const mappedValues = base.mapping
-					? Object.entries(base.mapping)
-							.filter(([, mappedRef]) => refToPointerKey(mappedRef) === currentKey)
-							.map(([value]) => value)
-					: [];
+				const mappedValues = mappedValuesOf(base, currentKey);
 				if (
 					mappedValues.length &&
 					patchDiscriminatorEnum(resolvePointer(doc, pathSegments), mappedValues, base.propertyName)
 				) {
 					handled.add(currentKey);
 				}
-				discriminators.set(currentKey, { ...base });
+				discriminators.set(currentKey, base);
 			} else if (isObject(item)) {
 				const inline = parseDiscriminator(item.discriminator);
-				if (inline) discriminators.set(currentKey, { ...inline });
+				if (inline) discriminators.set(currentKey, inline);
 			}
 		}
 	});

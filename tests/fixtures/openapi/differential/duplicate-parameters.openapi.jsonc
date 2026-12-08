@@ -1,0 +1,15 @@
+// Two parameters with one name and location in the same list. Upstream emits both: two members named `q`,
+// which does not compile. inspex keeps the last, as it does when an operation replaces a path item's.
+{
+	"openapi": "3.1.0",
+	"info": { "title": "duplicate parameters", "version": "1" },
+	"paths": {
+		"/x": {
+			"parameters": [
+				{ "name": "q", "in": "query", "schema": { "type": "string" } },
+				{ "name": "q", "in": "query", "required": true, "schema": { "type": "number" } }
+			],
+			"get": { "operationId": "getX", "responses": { "200": { "description": "ok" } } }
+		}
+	}
+}

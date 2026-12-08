@@ -35,6 +35,8 @@ interface ResolvedParameter {
 	readonly name: string;
 	readonly in: ParameterLocation;
 	readonly required: boolean;
+	/** The type of a `$ref` entry; an inline one is typed where it is emitted, by its place. */
+	readonly type: Type | undefined;
 }
 
 interface ResolvedLocatedParameter extends LocatedParameter {
@@ -67,7 +69,7 @@ export class OperationEmitter {
 		for (const method of methods) {
 			const operation = item[method];
 			const operationLocation = at(location, method);
-			if (!operation) {
+			if (operation === undefined) {
 				members.push(`${method}?: never;`);
 				continue;
 			}
@@ -231,12 +233,18 @@ export class OperationEmitter {
 	 */
 	#resolveParameter({ parameter, location }: LocatedParameter): ResolvedParameter | undefined {
 		let resolved = parameter;
+		let type: Type | undefined;
 		if (isObject(parameter) && "$ref" in parameter) {
 			resolved = resolveRefLoosely(this.#ctx.doc, parameter.$ref);
-			if (!isObject(resolved)) {
-				this.#schema.refType(parameter.$ref, at(location, "$ref"), "parameters", "left out");
-				return undefined;
-			}
+			// Typed here, not where it is emitted: an entry that a later one replaces is never emitted, and a
+			// $ref that cannot be used would go unreported.
+			type = this.#schema.refType(
+				parameter.$ref,
+				at(location, "$ref"),
+				"parameters",
+				isObject(resolved) ? "typed as unknown" : "left out",
+			);
+			if (!isObject(resolved)) return undefined;
 		}
 		if (!isObject(resolved)) {
 			this.#ctx.report(location, ProblemCode.InvalidValue, "Expected a parameter object; left out");
@@ -255,6 +263,7 @@ export class OperationEmitter {
 			name: resolved.name,
 			in: resolved.in,
 			required: !!resolved.required,
+			type,
 		};
 	}
 
@@ -262,18 +271,17 @@ export class OperationEmitter {
 		const groups = parameterLocations.map((where) => {
 			const members: string[] = [];
 			let allOptional = true;
-			for (const { parameter, location, resolved } of parameters) {
+			for (const { location, resolved } of parameters) {
 				if (resolved.in !== where) continue;
 				const optional = where !== "path" && !resolved.required;
 				allOptional &&= optional;
 				const type =
-					isObject(parameter) && "$ref" in parameter
-						? this.#schema.refType(parameter.$ref, at(location, "$ref"), "parameters")
-						: this.parameterType(
-								resolved.raw,
-								`${path}/parameters/${where}/${escapePointer(resolved.name)}`,
-								location,
-							);
+					resolved.type ??
+					this.parameterType(
+						resolved.raw,
+						`${path}/parameters/${where}/${escapePointer(resolved.name)}`,
+						location,
+					);
 				members.push(
 					`${jsDoc(resolved.raw)}${propertyKey(resolved.name)}${optional ? "?" : ""}: ${type.text};`,
 				);

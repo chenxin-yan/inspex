@@ -228,6 +228,8 @@ it("tags a schema emitted under its own pointer with an inherited discriminator,
 					a: { type: "object", properties: { b: { anyOf: [{ type: "string" }] } } },
 					// A named `$defs` entry is emitted under its own pointer, like a component.
 					Holder: { $defs: { Cat: extendsPet() } },
+					// A schema that declares the property is not given it a second time: that does not compile.
+					Lion: { ...extendsPet(), properties: { kind: { const: "lion" } } },
 					// A mapping names a schema by its whole pointer, not by a last segment it shares.
 					Tiger: {
 						allOf: [
@@ -254,6 +256,7 @@ it("tags a schema emitted under its own pointer with an inherited discriminator,
 	expect(text).toContain('kind: "50%";');
 	expect(text).not.toContain('kind: "b";');
 	expect(text).toContain('Cat: {\nkind: "Cat";\n}');
+	expect(text).toContain('Lion: {\nkind: "lion";\n}');
 	expect(text).toContain('stripes: "Tiger";');
 	expect(text).toContain('species: "Dog";');
 });
@@ -598,6 +601,29 @@ describe("correctness and edge cases", () => {
 		expect(text?.match(/\bq: number;/g)).toHaveLength(2);
 	});
 
+	it("reports a parameter $ref that cannot be used though a later parameter replaces it, and an operation that is not an object", () => {
+		const { text, problems } = generateOpenApiTypes(
+			doc({
+				"x-param": { name: "q", in: "query", schema: { type: "number" } },
+				paths: {
+					"/x": {
+						parameters: [
+							{ $ref: "#/x-param" },
+							{ name: "q", in: "query", schema: { type: "string" } },
+						],
+						get: false,
+					},
+				},
+			}),
+		);
+		expect(problems.map((p) => [p.pointer.join("/"), p.code])).toEqual([
+			["paths//x/parameters/0/$ref", ProblemCode.UnsupportedRef],
+			["paths//x/get", ProblemCode.InvalidValue],
+		]);
+		expect(text).toContain("q?: string;");
+		expect(text).toContain("get?: never;");
+	});
+
 	it("bounds exponential sub-schema $ref inlining (Billion Laughs DAG)", () => {
 		const defs: Record<string, unknown> = { L0: { type: "string" } };
 		for (let i = 1; i <= 25; i++) {
@@ -626,6 +652,23 @@ describe("correctness and edge cases", () => {
 					p.code === ProblemCode.UnsupportedRef && p.message.includes("inline expansion limit"),
 			),
 		).toBe(true);
+
+		// The limit is on what one $ref expands into: any number of small ones is no bomb.
+		const row = Object.fromEntries(
+			Array.from({ length: 10_001 }, (_, i) => [
+				`p${i}`,
+				{ $ref: "#/components/schemas/H/$defs/Id" },
+			]),
+		);
+		const many = generateOpenApiTypes(
+			doc({
+				components: {
+					schemas: { H: { $defs: { Id: { type: "string" } } }, Row: { properties: row } },
+				},
+			}),
+		);
+		expect(many.problems).toEqual([]);
+		expect(many.text).toContain("p10000?: string;");
 	});
 
 	it("reports accurate diagnostics for local anchors, non-string $ref, malformed %, operation $ref, and object enum", () => {
@@ -722,14 +765,15 @@ describe("correctness and edge cases", () => {
 								},
 							},
 						},
+						// A union: `a` is a key of it only if every member has `a`, and one member has just `b`,
+						// unless its empty patternProperties counted as an index signature.
 						EmptyPatternBase: {
-							type: "object",
-							patternProperties: {},
 							properties: { a: { type: "string" } },
+							anyOf: [{ properties: { b: { type: "string" } }, patternProperties: {} }],
 						},
 						ExtendsEmptyPattern: {
 							allOf: [{ $ref: "#/components/schemas/EmptyPatternBase" }],
-							required: ["missingKey"],
+							required: ["a"],
 						},
 					},
 				},
@@ -752,11 +796,11 @@ describe("correctness and edge cases", () => {
 		expect(text).toContain("Ends comment *\\/ safely\n * next line");
 		expect(text).toContain("@deprecated");
 		expect(text).toContain('@default "abc"');
-		// Empty patternProperties does not promote nonexistent keys with WithRequired.
+		// Empty patternProperties is no index signature: `a` is not promoted with WithRequired.
 		expect(text).not.toContain("WithRequired");
 	});
 
-	it("composes the object member of a 3.1 type array once, tagged and without a record beside anyOf", () => {
+	it("composes the object member of a 3.1 type array once, tagged and without a record beside a composition", () => {
 		const { text, problems } = generateOpenApiTypes(
 			doc({
 				components: {
@@ -766,6 +810,11 @@ describe("correctness and edge cases", () => {
 						NullableAnyOf: {
 							type: ["object", "null"],
 							anyOf: [{ $ref: "#/components/schemas/Base" }],
+						},
+						OnlyAllOf: { type: ["object"], allOf: [{ $ref: "#/components/schemas/Base" }] },
+						NullableAllOf: {
+							type: ["object", "null"],
+							allOf: [{ $ref: "#/components/schemas/Base" }],
 						},
 						Pet: {
 							type: "object",
@@ -786,9 +835,30 @@ describe("correctness and edge cases", () => {
 		const types = schemaTypes(text);
 		expect(types.get("OnlyAnyOf")).toBe('components["schemas"]["Base"]');
 		expect(types.get("NullableAnyOf")).toBe('null | components["schemas"]["Base"]');
+		// No record beside allOf either: its index signature would make every key a key of Base.
+		expect(types.get("OnlyAllOf")).toBe('components["schemas"]["Base"]');
+		expect(types.get("NullableAllOf")).toBe('(object | null) & components["schemas"]["Base"]');
 		expect(text).toContain(
 			'kind: "Cat";\npurr?: boolean;\n} & Omit<components["schemas"]["Pet"], "kind">',
 		);
+	});
+
+	it("promotes required keys the same whichever schema on a cycle is asked first", () => {
+		const def = (name: string) => ({ $ref: `#/components/schemas/H/$defs/${name}` });
+		const x = { properties: { x: { type: "string" } } };
+		const H = {
+			$defs: { A: { ...x, allOf: [{ anyOf: [def("B")] }] }, B: { ...x, anyOf: [def("A")] } },
+		};
+		const first = { allOf: [def("A")], required: ["x"] };
+		const second = { allOf: [def("B")], required: ["x"] };
+		for (const schemas of [
+			{ H, First: first, Second: second },
+			{ H, Second: second, First: first },
+		]) {
+			const { text } = generateOpenApiTypes(structuredClone(doc({ components: { schemas } })));
+			// The walk for A is cut short inside B; that partial answer is not B's.
+			expect(text?.match(/^(First|Second): WithRequired</gm)).toHaveLength(2);
+		}
 	});
 
 	it("does not promote required keys on a $ref that fell back to unknown", () => {
