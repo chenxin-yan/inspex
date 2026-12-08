@@ -29,7 +29,8 @@ const literalToken = /(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\
 
 /**
  * Replaces comments and trailing commas with spaces, keeping every offset and line break,
- * or returns undefined for an unterminated string or block comment.
+ * or returns undefined for an unterminated string or block comment, or when there is nothing to replace
+ * (parsing the same text again would only fail again).
  */
 function stripJsonc(text: string): string | undefined {
 	// Ranges to blank, in text order: a trailing comma is found only after the comments behind it.
@@ -72,6 +73,7 @@ function stripJsonc(text: string): string | undefined {
 			expectValue = false;
 		}
 	}
+	if (!blanks.length) return undefined;
 	blanks.sort((a, b) => a[0] - b[0]);
 	const parts: string[] = [];
 	let copied = 0;
@@ -219,7 +221,9 @@ class Scanner {
 
 	members(pointer: string[] | undefined, wanted: boolean, close: number, isObject: boolean): void {
 		const open = this.pos;
-		if (++this.depth > MAX_NESTING) this.fail("JSON nesting is too deep.", open);
+		this.depth++;
+		// Locating descends only along the pointers asked for, in text that has parsed: no limit applies.
+		if (!this.visit && this.depth > MAX_NESTING) this.fail("JSON nesting is too deep.", open);
 		this.pos++;
 		let index = 0;
 		try {
@@ -312,5 +316,6 @@ export function locateJsonPointers(
 }
 
 function pointerKey(pointer: readonly string[]): string {
-	return pointer.join("\0");
+	// Not a join: a separator can occur in a key, and two pointers would then share a key.
+	return JSON.stringify(pointer);
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { locateJsonPointers, parseJsonc } from "./jsonc.ts";
 
@@ -52,6 +52,22 @@ describe("parseJsonc", () => {
 		});
 	});
 
+	it("does not parse text again that had nothing to strip", () => {
+		const parse = vi.spyOn(JSON, "parse");
+		// Whole-document parses: the scanner that finds the error also parses each string it passes.
+		const documentParses = (text: string): number => {
+			parse.mockClear();
+			expect(parseJsonc(text).ok).toBe(false);
+			return parse.mock.calls.filter(([parsed]) => parsed.length === text.length).length;
+		};
+		try {
+			expect(documentParses('{ "a": {,} }')).toBe(1);
+			expect(documentParses('{ "a": 1, // c\n "b": }')).toBe(2);
+		} finally {
+			parse.mockRestore();
+		}
+	});
+
 	it("parses numbers longer than 400 characters", () => {
 		const longNumber = `0.${"0".repeat(450)}1`;
 		const text = `{ "n": ${longNumber}, "a": "ok", }`;
@@ -93,9 +109,23 @@ describe("locateJsonPointers", () => {
 		expect(range).toEqual({ start: text.indexOf('"hit"'), length: 5 });
 	});
 
-	it("locates values after a value nested deeper than the scanner recurses", () => {
+	it("locates values in and after a value nested deeper than the syntax scan allows", () => {
 		const text = `{ "x-example": ${"[".repeat(600)}"]"${"]".repeat(600)}, "target": "hit" }`;
-		const [range] = locateJsonPointers(text, [["target"]]);
-		expect(range).toEqual({ start: text.indexOf('"hit"'), length: 5 });
+		const deep = ["x-example", ...Array.from({ length: 600 }, () => "0")];
+		expect(locateJsonPointers(text, [["target"]])).toEqual([
+			{ start: text.indexOf('"hit"'), length: 5 },
+		]);
+		expect(locateJsonPointers(text, [deep, ["target"]])).toEqual([
+			{ start: text.indexOf('"]"'), length: 3 },
+			{ start: text.indexOf('"hit"'), length: 5 },
+		]);
+	});
+
+	it("tells a key containing the separator from a longer pointer", () => {
+		const text = '{ "a": { "b": 1 }, "a\\u0000b": 2 }';
+		expect(locateJsonPointers(text, [["a", "b"], ["a\0b"]])).toEqual([
+			{ start: text.indexOf("1"), length: 1 },
+			{ start: text.indexOf("2"), length: 1 },
+		]);
 	});
 });
