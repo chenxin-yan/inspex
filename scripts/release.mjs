@@ -7,6 +7,7 @@
 import { spawnSync } from "node:child_process";
 import { lstat, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 const ROOT_DIR = resolve(import.meta.dirname, "..");
@@ -16,25 +17,43 @@ const TARBALL = "package.tgz";
 /** @typedef {{ name: string; version: string; file: string }} PackageEntry */
 
 /**
+ * Quotes an argument containing whitespace for `cmd.exe` when `shell: true` is required on Windows.
+ * @param {string} arg
+ */
+function quoteWindowsArg(arg) {
+	return /\s/.test(arg) ? `"${arg.replaceAll('"', '\\"')}"` : arg;
+}
+
+/**
  * @param {string[]} args
  * @param {boolean} [allowFailure]
  */
 function runCommand(args, allowFailure = false) {
 	const [command = "", ...rest] = args;
+	const isWindows = process.platform === "win32";
 	// shell: npm and pnpm are .cmd shims on Windows.
-	const { status, stdout, stderr } = spawnSync(command, rest, {
-		cwd: ROOT_DIR,
-		encoding: "utf8",
-		shell: process.platform === "win32",
-	});
-	if (status !== 0 && !allowFailure) {
-		throw new Error(`${args.join(" ")} failed (${status}): ${stderr || stdout}`);
+	const { status, signal, error, stdout, stderr } = spawnSync(
+		command,
+		isWindows ? rest.map(quoteWindowsArg) : rest,
+		{
+			cwd: ROOT_DIR,
+			encoding: "utf8",
+			shell: isWindows,
+		},
+	);
+	if (error) {
+		throw new Error(`${args.join(" ")} failed to start: ${error.message}`);
 	}
-	return { exitCode: status, stdout, stderr };
+	if ((status !== 0 || signal !== null) && !allowFailure) {
+		throw new Error(
+			`${args.join(" ")} failed (status ${status}, signal ${signal}): ${stderr || stdout}`,
+		);
+	}
+	return { exitCode: status, signal, stdout, stderr };
 }
 
 /** @param {string} directory */
-async function pack(directory) {
+export async function pack(directory) {
 	await mkdir(directory, { recursive: true });
 	if ((await readdir(directory)).length > 0) {
 		throw new Error(`Pack directory must be empty: ${directory}`);
@@ -53,7 +72,7 @@ async function pack(directory) {
  * @param {string} directory
  * @returns {Promise<PackageEntry>}
  */
-async function readInventory(directory) {
+export async function readInventory(directory) {
 	const entry = JSON.parse(await readFile(join(directory, "package.json"), "utf8"));
 	if (
 		entry === null ||
@@ -115,19 +134,23 @@ async function publish(directory, dryRun) {
 	console.log(`Published ${spec}.`);
 }
 
-const { values } = parseArgs({
-	args: process.argv.slice(2),
-	options: {
-		"pack-dir": { type: "string" },
-		"publish-dir": { type: "string" },
-		"dry-run": { type: "boolean", default: false },
-	},
-});
-const { "pack-dir": packDir, "publish-dir": publishDir, "dry-run": dryRun } = values;
-if (packDir && !publishDir && !dryRun) {
-	await pack(resolve(packDir));
-} else if (publishDir && !packDir) {
-	await publish(resolve(publishDir), dryRun);
-} else {
-	throw new Error("Choose --pack-dir <empty directory> or --publish-dir <directory> [--dry-run].");
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+	const { values } = parseArgs({
+		args: process.argv.slice(2),
+		options: {
+			"pack-dir": { type: "string" },
+			"publish-dir": { type: "string" },
+			"dry-run": { type: "boolean", default: false },
+		},
+	});
+	const { "pack-dir": packDir, "publish-dir": publishDir, "dry-run": dryRun } = values;
+	if (packDir && !publishDir && !dryRun) {
+		await pack(resolve(packDir));
+	} else if (publishDir && !packDir) {
+		await publish(resolve(publishDir), dryRun);
+	} else {
+		throw new Error(
+			"Choose --pack-dir <empty directory> or --publish-dir <directory> [--dry-run].",
+		);
+	}
 }

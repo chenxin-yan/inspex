@@ -144,7 +144,7 @@ JSONC is JSON with comments and trailing commas. TypeScript refuses to hand exte
 
 ## Cache
 
-Generated declarations are cached in `node_modules/.cache/inspex` next to `tsconfig.json`, keyed by the spec's content, inspex's own code and the options. Delete the directory to clear it; the cache can never fail or change a transform ([how](https://github.com/chenxin-yan/inspex/blob/main/docs/reference.md#cache)).
+Generated declarations are cached in `node_modules/.cache/inspex` next to `tsconfig.json`, keyed by the spec's content, format, inspex's own code and `readWriteMarkers` (`register` does not affect the cached declarations). Delete the directory to clear it; the cache can never fail or change a transform ([how](https://github.com/chenxin-yan/inspex/blob/main/docs/reference.md#cache)).
 
 ## Limits
 

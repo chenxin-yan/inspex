@@ -23,16 +23,23 @@ export function tsc(
 	args: string[],
 	status: number | number[],
 	compiler: Compiler = "typescript",
+	env?: NodeJS.ProcessEnv,
 ): string[] {
 	const bin = join(dirname(require.resolve(`${compiler}/package.json`)), "bin", "tsc");
 	const result = spawnSync(process.execPath, [bin, ...args, "--pretty", "false"], {
 		cwd,
 		encoding: "utf8",
 		timeout: tscTimeout,
+		...(env ? { env } : {}),
 	});
 	if (result.error) throw result.error;
 	const expected = typeof status === "number" ? [status] : status;
-	if (result.signal !== null || !expected.includes(result.status as number) || result.stderr) {
+	if (
+		result.signal !== null ||
+		result.status === null ||
+		!expected.includes(result.status) ||
+		result.stderr
+	) {
 		throw new Error(
 			`tsc ${args.join(" ")} in ${cwd} ended with status ${result.status} and signal ${result.signal}, expected status ${expected.join(" or ")} and no stderr.\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
 		);

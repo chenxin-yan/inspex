@@ -8,21 +8,27 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 
-import { beforeAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { type Compiler, fixturesDir, linkInspex, tsc, tscTimeout } from "./helpers.ts";
 
 const run = (fixture: string, args: string[], status: number, compiler?: Compiler) =>
 	tsc(join(fixturesDir, fixture), args, status, compiler);
 
+const cachedFixtures = ["basic", "openapi-fetch", "versions", "register", "problems"];
+const cleanFixtureCaches = (): void => {
+	for (const fixture of cachedFixtures) {
+		rmSync(join(fixturesDir, fixture, "node_modules"), { recursive: true, force: true });
+	}
+};
+
 beforeAll(() => {
 	linkInspex();
 	// Cached output from an older build would hide a change in the generator: the key covers dist/server.js,
 	// but start clean anyway so every run here generates.
-	for (const fixture of ["basic", "openapi-fetch", "versions", "register", "problems"]) {
-		rmSync(join(fixturesDir, fixture, "node_modules"), { recursive: true, force: true });
-	}
+	cleanFixtureCaches();
 });
+afterAll(cleanFixtureCaches);
 
 describe("a spec imported with import type", () => {
 	it(

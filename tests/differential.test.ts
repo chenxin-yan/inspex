@@ -447,12 +447,9 @@ export type KeysSame<A, B, Depth extends unknown[] = []> = Depth["length"] exten
 
 it("fails, rather than passing as clean, when the compiler does not start", () => {
 	writeFileSync(join(work, "tsconfig.json"), JSON.stringify({ files: [] }));
-	const options = process.env.NODE_OPTIONS;
-	process.env.NODE_OPTIONS = `--require=${join(work, "missing-startup-hook.cjs")}`;
-	try {
-		expect(() => tsc(work, ["-p", "."], 0)).toThrow(/ended with status 1/);
-	} finally {
-		if (options === undefined) delete process.env.NODE_OPTIONS;
-		else process.env.NODE_OPTIONS = options;
-	}
+	const env = {
+		...process.env,
+		NODE_OPTIONS: `--require=${JSON.stringify(join(work, "missing-startup-hook.cjs"))}`,
+	};
+	expect(() => tsc(work, ["-p", "."], 0, "typescript", env)).toThrow(/ended with status 1/);
 });

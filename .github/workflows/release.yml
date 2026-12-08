@@ -12,6 +12,7 @@ on:
       - "mise.toml"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
+      - ".pnpmfile.cjs"
       - "tsconfig.json"
       - "vite.config.ts"
       - ".github/actions/**"
@@ -50,6 +51,7 @@ jobs:
         uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
         with:
           install_args: node pnpm
+          cache: false
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
