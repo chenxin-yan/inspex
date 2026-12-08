@@ -5,9 +5,17 @@
  * @module-tag macos
  */
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
@@ -17,10 +25,14 @@ const releaseScript = join(repoRoot, "scripts", "release.mjs");
 const work = mkdtempSync(join(tmpdir(), "inspex-release-test-"));
 afterAll(() => rmSync(work, { recursive: true, force: true }));
 
-function runRelease(args: string[]): { status: number | null; stdout: string; stderr: string } {
-	const result = spawnSync(process.execPath, [releaseScript, ...args], {
+function runRelease(
+	args: string[],
+	options: { script?: string; env?: NodeJS.ProcessEnv } = {},
+): { status: number | null; stdout: string; stderr: string } {
+	const result = spawnSync(process.execPath, [options.script ?? releaseScript, ...args], {
 		cwd: repoRoot,
 		encoding: "utf8",
+		...(options.env ? { env: options.env } : {}),
 	});
 	if (result.error) throw result.error;
 	return { status: result.status, stdout: result.stdout, stderr: result.stderr };
@@ -42,6 +54,46 @@ describe("scripts/release.mjs", () => {
 		const res = runRelease(args);
 		expect(res.status).not.toBe(0);
 		expect(res.stderr).toContain("Choose --pack-dir <empty directory> or --publish-dir");
+	});
+
+	it("runs when started through a symbolic link", ({ skip }) => {
+		const script = join(makeDir(), "release.mjs");
+		try {
+			symlinkSync(releaseScript, script, "file");
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "EPERM") skip();
+			throw error;
+		}
+		const res = runRelease([], { script });
+		expect(res.status).not.toBe(0);
+		expect(res.stderr).toContain("Choose --pack-dir <empty directory> or --publish-dir");
+	});
+
+	it("packs into a directory whose name a shell would split", () => {
+		const dir = join(makeDir(), "R&D pack");
+		const res = runRelease(["--pack-dir", dir]);
+		expect(res).toMatchObject({ status: 0, stderr: "" });
+		expect(existsSync(join(dir, "package.tgz"))).toBe(true);
+	});
+
+	it("does not take an interrupted registry lookup for an answer", ({ skip }) => {
+		if (process.platform === "win32") skip();
+		const dir = makeDir();
+		writeFileSync(
+			join(dir, "package.json"),
+			JSON.stringify({ name: "inspex", version: "1.0.0", file: "package.tgz" }),
+		);
+		writeFileSync(join(dir, "package.tgz"), "tarball");
+		// An `npm` that reports the version as unpublished, then is killed before it exits.
+		const bin = makeDir();
+		writeFileSync(join(bin, "npm"), `#!/bin/sh\necho '{"error":{"code":"E404"}}'\nkill -TERM $$\n`);
+		chmodSync(join(bin, "npm"), 0o755);
+		const res = runRelease(["--publish-dir", dir, "--dry-run"], {
+			env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` },
+		});
+		expect(res.status).not.toBe(0);
+		expect(res.stdout).not.toContain("would be published");
+		expect(res.stderr).toContain("signal SIGTERM");
 	});
 
 	it("refuses to pack into a non-empty directory", () => {

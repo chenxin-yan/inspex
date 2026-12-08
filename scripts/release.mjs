@@ -7,7 +7,6 @@
 import { spawnSync } from "node:child_process";
 import { lstat, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 const ROOT_DIR = resolve(import.meta.dirname, "..");
@@ -17,11 +16,13 @@ const TARBALL = "package.tgz";
 /** @typedef {{ name: string; version: string; file: string }} PackageEntry */
 
 /**
- * Quotes an argument containing whitespace for `cmd.exe` when `shell: true` is required on Windows.
+ * Quotes an argument for `cmd.exe` when `shell: true` is required on Windows. Between double quotes it
+ * reads spaces and `& | < > ^ ( )` literally, but still ends the quote at `"` and expands `%NAME%`.
  * @param {string} arg
  */
 function quoteWindowsArg(arg) {
-	return /\s/.test(arg) ? `"${arg.replaceAll('"', '\\"')}"` : arg;
+	if (/["%]/.test(arg)) throw new Error(`Cannot pass ${arg} through cmd.exe unchanged.`);
+	return `"${arg}"`;
 }
 
 /**
@@ -44,7 +45,8 @@ function runCommand(args, allowFailure = false) {
 	if (error) {
 		throw new Error(`${args.join(" ")} failed to start: ${error.message}`);
 	}
-	if ((status !== 0 || signal !== null) && !allowFailure) {
+	// `allowFailure` is for a command that ran to its end and said no: one that was cut off said nothing.
+	if (signal !== null || (status !== 0 && !allowFailure)) {
 		throw new Error(
 			`${args.join(" ")} failed (status ${status}, signal ${signal}): ${stderr || stdout}`,
 		);
@@ -134,7 +136,7 @@ async function publish(directory, dryRun) {
 	console.log(`Published ${spec}.`);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
 	const { values } = parseArgs({
 		args: process.argv.slice(2),
 		options: {
