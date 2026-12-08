@@ -56,10 +56,12 @@ export function createMessageReader(onMessage: (body: string) => void): (chunk: 
 			if (bodyLength < 0) {
 				const buffer = join();
 				const headerEnd = buffer.indexOf(separator);
-				if (headerEnd < 0) {
-					if (size > maxHeaderBytes) throw new Error("Header exceeds maximum size");
-					return;
+				// With no separator yet, the header is at least all of this but a separator cut short: the same
+				// header gets the same answer however it is split into chunks.
+				if ((headerEnd < 0 ? size - separator.length + 1 : headerEnd) > maxHeaderBytes) {
+					throw new Error("Header exceeds maximum size");
 				}
+				if (headerEnd < 0) return;
 				const header = buffer.toString("ascii", 0, headerEnd);
 				const match = /^Content-Length:\s*(\d+)\s*$/im.exec(header);
 				if (!match) throw new Error(`Missing Content-Length header: ${header}`);
@@ -209,12 +211,23 @@ export function createRpcHandler(
 			send({ jsonrpc: "2.0", id: null, error: { code: -32_600, message: "Invalid request" } });
 			return;
 		}
-		// JSON-RPC 2.0 §4.1: a request object without an `id` member is a notification; never reply.
+		// JSON-RPC 2.0 §4.1: a request object without an `id` member is a notification; never reply. Without
+		// a method it is no request at all, which the specification answers with a null id.
 		if (!("id" in request)) {
-			if (isString(request.method)) {
-				try {
-					dispatch(mapper, parseRequest(request.method, request.params));
-				} catch {}
+			if (!isString(request.method)) {
+				send({ jsonrpc: "2.0", id: null, error: { code: -32_600, message: "Invalid request" } });
+				return;
+			}
+			try {
+				dispatch(mapper, parseRequest(request.method, request.params));
+			} catch (error) {
+				// No reply can carry it. What the client got wrong (RpcError) is its to ignore; a failure of the
+				// mapper's own must leave a trace, and stdout is for replies.
+				if (!(error instanceof RpcError)) {
+					process.stderr.write(
+						`inspex: notification ${request.method} failed: ${error instanceof Error ? error.message : String(error)}\n`,
+					);
+				}
 			}
 			return;
 		}

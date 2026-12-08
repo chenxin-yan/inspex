@@ -2,7 +2,7 @@
  * @module-tag windows
  * @module-tag macos
  */
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { ProblemCode } from "../problems.ts";
 import { Mapper } from "./mapper.ts";
@@ -54,6 +54,30 @@ describe("message framing", () => {
 		expect(() => createMessageReader(() => {})(Buffer.alloc(65 * 1024, "a"))).toThrow(
 			/Header exceeds maximum size/,
 		);
+	});
+
+	it("applies the header limit to a complete header, the same however it is split", () => {
+		const framed = (headerBytes: number): Buffer => {
+			const length = "Content-Length: 2\r\nX: ";
+			return Buffer.from(`${length}${"a".repeat(headerBytes - length.length)}\r\n\r\n{}`);
+		};
+		const accepts = (message: Buffer, split: number): boolean => {
+			const bodies: string[] = [];
+			const read = createMessageReader((body) => bodies.push(body));
+			try {
+				read(message.subarray(0, split));
+				read(message.subarray(split));
+			} catch {
+				return false;
+			}
+			return bodies.length === 1;
+		};
+		const limit = 64 * 1024;
+		// Split nowhere, inside the header, and inside the separator.
+		for (const split of [limit + 10, 100, limit + 2]) {
+			expect(accepts(framed(limit), split)).toBe(true);
+			expect(accepts(framed(limit + 1), split)).toBe(false);
+		}
 	});
 });
 
@@ -178,12 +202,32 @@ describe("createRpcHandler", () => {
 		).toEqual([]);
 	});
 
+	it("leaves a trace on stderr when the mapper fails a notification, not when the client got it wrong", () => {
+		const { send } = setup();
+		const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		try {
+			expect(send(JSON.stringify({ method: "initialize", params: {} }))).toEqual([]);
+			expect(stderr).not.toHaveBeenCalled();
+			const params = { positionEncodings: ["utf-8"] };
+			expect(send(JSON.stringify({ method: "initialize", params }))).toEqual([]);
+			expect(stderr).toHaveBeenCalledExactlyOnceWith(
+				"inspex: notification initialize failed: inspex needs the utf-16 position encoding.\n",
+			);
+		} finally {
+			stderr.mockRestore();
+		}
+	});
+
 	it("returns standard JSON-RPC errors for parse error, invalid request, prototype methods, bad params, and missing utf-16", () => {
 		const { send } = setup();
 		expect(send("{ bad")).toEqual([
 			{ jsonrpc: "2.0", id: null, error: { code: -32_700, message: "Parse error" } },
 		]);
 		expect(send("null")).toEqual([
+			{ jsonrpc: "2.0", id: null, error: { code: -32_600, message: "Invalid request" } },
+		]);
+		// No `id` and no method: not a notification, so it is answered.
+		expect(send(JSON.stringify({ jsonrpc: "2.0", method: 1 }))).toEqual([
 			{ jsonrpc: "2.0", id: null, error: { code: -32_600, message: "Invalid request" } },
 		]);
 		expect(send(JSON.stringify({ id: 1, method: "toString", params: {} }))).toEqual([
