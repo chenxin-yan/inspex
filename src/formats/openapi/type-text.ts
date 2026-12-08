@@ -2,7 +2,10 @@
 
 import { isObject } from "./context.ts";
 
-/** A type expression. `kind` decides parentheses and mirrors upstream's checks on AST node kinds. */
+/**
+ * A type expression. `kind` decides parentheses and mirrors upstream's checks on AST node kinds
+ * (`"negative"` ensures negative numeric literals parenthesize in array position, e.g. `(-1)[]`).
+ */
 export interface Type {
 	text: string;
 	kind: "atom" | "array" | "tuple" | "union" | "intersection" | "negative";
@@ -26,15 +29,17 @@ export const primitiveTexts: Set<string> = new Set([
 
 export function union(types: Type[]): Type {
 	const unique = dedupe(types);
-	if (unique.length === 0) return NEVER;
-	if (unique.length === 1) return unique[0] as Type;
+	const [first] = unique;
+	if (first === undefined) return NEVER;
+	if (unique.length === 1) return first;
 	return { text: unique.map((t) => t.text).join(" | "), kind: "union" };
 }
 
 export function intersection(types: Type[]): Type {
 	const unique = dedupe(types);
-	if (unique.length === 0) return NEVER;
-	if (unique.length === 1) return unique[0] as Type;
+	const [first] = unique;
+	if (first === undefined) return NEVER;
+	if (unique.length === 1) return first;
 	return {
 		text: unique.map((t) => (t.kind === "union" ? `(${t.text})` : t.text)).join(" & "),
 		kind: "intersection",
@@ -65,8 +70,10 @@ export function propertyKey(name: string): string {
 
 export function literal(value: unknown): Type {
 	if (typeof value === "string") return atom(JSON.stringify(value));
-	if (typeof value === "number")
+	if (typeof value === "number") {
+		if (!Number.isFinite(value)) return NUMBER;
 		return { text: String(value), kind: value < 0 ? "negative" : "atom" };
+	}
 	if (typeof value === "boolean") return atom(String(value));
 	if (value === null) return NULL;
 	if (Array.isArray(value)) {

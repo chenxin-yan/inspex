@@ -152,6 +152,7 @@ function analyzeRefCycles(
 	const used = new Set<string>();
 	for (const cycle of cycles(eager)) {
 		for (const node of cycle) {
+			if (refCycles.has(node)) continue;
 			const info = names.get(node);
 			if (!info) continue;
 			let alias = `$schema_${info.name.replaceAll(/[^\w$]/g, "_")}`;
@@ -324,7 +325,7 @@ function scanDiscriminators(doc: Json): {
 			if (isObject(item) && "$ref" in item) {
 				const baseKey = typeof item.$ref === "string" ? refToPointerKey(item.$ref) : undefined;
 				const base = baseKey ? discriminators.get(baseKey) : undefined;
-				if (!base) return;
+				if (!base) continue;
 				const mappedValues = base.mapping
 					? Object.entries(base.mapping)
 							.filter(([, mappedRef]) => refToPointerKey(mappedRef) === currentKey)

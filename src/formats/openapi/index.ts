@@ -95,7 +95,9 @@ export function generateOpenApiTypes(doc: unknown, options: GenerateOptions = {}
 	const aliasDeclarations: string[] = [];
 	const componentsObject = isObject(doc.components) ? doc.components : {};
 	const components = `export interface components {\n${componentsMembers(ctx, schema, operationEmitter, componentsObject, aliasDeclarations).join("\n")}\n}\n`;
-	const operations = `export interface operations {\n${operationEmitter.operations.join("\n")}\n}\n`;
+	const operations = operationEmitter.operations.length
+		? `export interface operations {\n${operationEmitter.operations.join("\n")}\n}\n`
+		: "export interface operations {}\n";
 	const text =
 		(ctx.readWriteMarkers ? readWriteHelpers : "") +
 		paths +

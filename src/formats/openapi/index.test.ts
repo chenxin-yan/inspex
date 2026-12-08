@@ -319,12 +319,12 @@ function fixture(name: string): unknown {
 function schemaTypes(text: string | undefined): Map<string, string> {
 	const start = text?.indexOf("export interface components {") ?? -1;
 	const schemas = text?.slice(start, text.indexOf("\nresponses:", start)) ?? "";
-	return new Map(
-		[...schemas.matchAll(/^("?[\w$]+"?): ([^\n]*);$/gm)].map((m) => [
-			m[1] as string,
-			m[2] as string,
-		]),
-	);
+	const entries: [string, string][] = [];
+	for (const match of schemas.matchAll(/^("?[\w$]+"?): ([^\n]*);$/gm)) {
+		const [, name, type] = match;
+		if (name !== undefined && type !== undefined) entries.push([name, type]);
+	}
+	return new Map(entries);
 }
 
 describe("$refs into schemas follow the document's structure, not segment names", () => {
@@ -369,4 +369,390 @@ it("reports a recursive schema reached by a $ref into another schema as unknown,
 		'$ref "#/components/schemas/A/$defs/Node" points inside a schema to a schema that refers to itself; inspex cannot name it, so it is typed as unknown (move it to components.schemas to give it a type) (at #/components/schemas/A/$defs/Node/properties/next/$ref)',
 	);
 	expect(text).toContain('next?: components["schemas"]["Node"];');
+});
+
+describe("correctness and edge cases", () => {
+	it("types non-finite numbers in const and enum as number instead of Infinity", () => {
+		const { text, problems } = generateOpenApiTypes(
+			doc({
+				components: {
+					schemas: {
+						Huge: { const: Number.POSITIVE_INFINITY },
+						NegHuge: { const: Number.NEGATIVE_INFINITY },
+						Mixed: { enum: [1, Number.POSITIVE_INFINITY, Number.NaN, -2] },
+					},
+				},
+			}),
+		);
+		expect(problems).toEqual([]);
+		const types = schemaTypes(text);
+		expect(types.get("Huge")).toBe("number");
+		expect(types.get("NegHuge")).toBe("number");
+		expect(types.get("Mixed")).toBe("1 | number | -2");
+		expect(text).not.toContain("Infinity");
+		expect(text).not.toContain("NaN");
+	});
+
+	it("preserves outer array brackets for inlined array $refs, tuple consts, type arrays, and items: false", () => {
+		const { text, problems } = generateOpenApiTypes(
+			doc({
+				components: {
+					schemas: {
+						Container: {
+							type: "object",
+							$defs: { Row: { type: "array", items: { type: "number" } } },
+						},
+						Matrix: { type: "array", items: { $ref: "#/components/schemas/Container/$defs/Row" } },
+						TupleList: { type: "array", items: { const: [1, 2] } },
+						TypeArrayMatrix: {
+							type: "array",
+							items: { type: ["array"], items: { type: "string" } },
+						},
+						EmptyOnly: { type: "array", items: false },
+					},
+				},
+			}),
+		);
+		expect(problems).toEqual([]);
+		const types = schemaTypes(text);
+		expect(types.get("Matrix")).toBe("number[][]");
+		expect(types.get("TupleList")).toBe("[1, 2][]");
+		expect(types.get("TypeArrayMatrix")).toBe("string[][]");
+		expect(types.get("EmptyOnly")).toBe("never[]");
+	});
+
+	it("handles boolean false schemas as never and reports non-boolean falsy values as InvalidValue", () => {
+		const { text, problems } = generateOpenApiTypes(
+			doc({
+				paths: {
+					"/x": {
+						get: {
+							parameters: [{ name: "q", in: "query", schema: false }],
+							responses: {
+								200: {
+									description: "ok",
+									headers: { "X-Never": { schema: false } },
+									content: { "application/json": { schema: false } },
+								},
+							},
+						},
+					},
+				},
+				components: {
+					schemas: {
+						NullSchema: null,
+						ZeroSchema: 0,
+						EmptyStrSchema: "",
+					},
+				},
+			}),
+		);
+		expect(text).toContain("q?: never;");
+		expect(text).toContain('"X-Never"?: never;');
+		expect(text).toContain('"application/json": never;');
+		expect(problems.map((p) => [p.pointer.join("/"), p.code])).toEqual([
+			["components/schemas/NullSchema", ProblemCode.InvalidValue],
+			["components/schemas/ZeroSchema", ProblemCode.InvalidValue],
+			["components/schemas/EmptyStrSchema", ProblemCode.InvalidValue],
+		]);
+		const types = schemaTypes(text);
+		expect(types.get("NullSchema")).toBe("unknown");
+		expect(types.get("ZeroSchema")).toBe("unknown");
+		expect(types.get("EmptyStrSchema")).toBe("unknown");
+	});
+
+	it("does not double-apply allOf or anyOf on 3.1 type arrays", () => {
+		const { text, problems } = generateOpenApiTypes(
+			doc({
+				components: {
+					schemas: {
+						Base: { type: "object", properties: { b: { type: "number" } } },
+						WithAllOf: {
+							type: ["object", "null"],
+							properties: { a: { type: "string" } },
+							allOf: [{ $ref: "#/components/schemas/Base" }],
+						},
+						WithAnyOf: {
+							type: ["string", "null"],
+							anyOf: [{ type: "number" }],
+						},
+					},
+				},
+			}),
+		);
+		expect(problems).toEqual([]);
+		const baseRefs = text?.match(/components\["schemas"\]\["Base"\]/g) ?? [];
+		expect(baseRefs).toHaveLength(1);
+		expect(schemaTypes(text).get("WithAnyOf")).toBe("string | null | number");
+	});
+
+	it("continues scanning allOf for discriminators after a non-discriminated $ref", () => {
+		const { text, problems } = generateOpenApiTypes(
+			doc({
+				components: {
+					schemas: {
+						Plain: { type: "object", properties: { id: { type: "string" } } },
+						Pet: {
+							type: "object",
+							required: ["kind"],
+							properties: { kind: { type: "string" } },
+							discriminator: {
+								propertyName: "kind",
+								mapping: { cat: "#/components/schemas/Cat" },
+							},
+						},
+						Cat: {
+							allOf: [
+								{ $ref: "#/components/schemas/Plain" },
+								{ $ref: "#/components/schemas/Pet" },
+								{ type: "object", properties: { meow: { type: "boolean" } } },
+							],
+						},
+					},
+				},
+			}),
+		);
+		expect(problems).toEqual([]);
+		expect(text).toContain('Omit<components["schemas"]["Pet"], "kind">');
+		expect(text).toContain('kind: "cat";');
+	});
+
+	it("handles schema names with percent signs in discriminator scanning without throwing URIError", () => {
+		const { text, problems } = generateOpenApiTypes(
+			doc({
+				components: {
+					schemas: {
+						"100%Pure": {
+							type: "object",
+							required: ["kind"],
+							properties: { kind: { type: "string" } },
+							discriminator: { propertyName: "kind" },
+							oneOf: [{ $ref: "#/components/schemas/Leaf%25A" }],
+						},
+						"Leaf%A": {
+							type: "object",
+							properties: { v: { type: "number" } },
+						},
+					},
+				},
+			}),
+		);
+		expect(problems).toEqual([]);
+		expect(text).toContain('"100%Pure":');
+		expect(text).toContain('"Leaf%A":');
+	});
+
+	it("follows RFC 6901 for array indices and empty pointer segments", () => {
+		const { text, problems } = generateOpenApiTypes(
+			doc({
+				components: {
+					schemas: {
+						Arr: { allOf: [{ type: "string" }] },
+						BadArrLength: { $ref: "#/components/schemas/Arr/allOf/length" },
+						EmptyKeyHolder: { type: "object", properties: { "": { type: "boolean" } } },
+						EmptyKeyRef: { $ref: "#/components/schemas/EmptyKeyHolder/properties/" },
+					},
+				},
+			}),
+		);
+		expect(problems.map((p) => [p.pointer.join("/"), p.code])).toEqual([
+			["components/schemas/BadArrLength/$ref", ProblemCode.UnresolvableRef],
+		]);
+		const types = schemaTypes(text);
+		expect(types.get("BadArrLength")).toBe("unknown");
+		expect(types.get("EmptyKeyRef")).toBe("boolean");
+	});
+
+	it("does not emit dead $schema_* aliases for broken refCycles", () => {
+		const { text, problems } = generateOpenApiTypes(
+			doc({
+				components: {
+					schemas: {
+						A: { $ref: "#/components/schemas/B" },
+						B: { $ref: "#/components/schemas/A" },
+					},
+				},
+			}),
+		);
+		expect(problems.map((p) => p.code)).toEqual([ProblemCode.RefCycle, ProblemCode.RefCycle]);
+		expect(text).not.toContain("type $schema_");
+	});
+
+	it("deduplicates path-item parameters with the same (in, name)", () => {
+		const { text, problems } = generateOpenApiTypes(
+			doc({
+				paths: {
+					"/dup": {
+						parameters: [
+							{ name: "q", in: "query", schema: { type: "string" } },
+							{ name: "q", in: "query", required: true, schema: { type: "number" } },
+						],
+						get: { responses: { 200: { description: "ok" } } },
+					},
+				},
+			}),
+		);
+		expect(problems).toEqual([]);
+		// Path-item parameters and get parameters each emit `q: number;` once (not duplicated with `q?: string;`).
+		expect(text).not.toContain("q?: string;");
+		expect(text?.match(/\bq: number;/g)).toHaveLength(2);
+	});
+
+	it("bounds exponential sub-schema $ref inlining (Billion Laughs DAG)", () => {
+		const defs: Record<string, unknown> = { L0: { type: "string" } };
+		for (let i = 1; i <= 25; i++) {
+			defs[`L${i}`] = {
+				type: "object",
+				properties: {
+					a: { $ref: `#/components/schemas/Bomb/$defs/L${i - 1}` },
+					b: { $ref: `#/components/schemas/Bomb/$defs/L${i - 1}` },
+				},
+			};
+		}
+		const { text, problems } = generateOpenApiTypes(
+			doc({
+				components: {
+					schemas: {
+						Bomb: { $defs: defs },
+						Trigger: { $ref: "#/components/schemas/Bomb/$defs/L25" },
+					},
+				},
+			}),
+		);
+		expect(text).toBeDefined();
+		expect(
+			problems.some(
+				(p) =>
+					p.code === ProblemCode.UnsupportedRef && p.message.includes("inline expansion limit"),
+			),
+		).toBe(true);
+	});
+
+	it("reports accurate diagnostics for local anchors, non-string $ref, malformed %, operation $ref, and object enum", () => {
+		const { text, problems } = generateOpenApiTypes(
+			doc({
+				paths: {
+					"/op": {
+						get: { $ref: "#/components/pathItems/Existing" },
+						post: "not-an-op",
+					},
+				},
+				components: {
+					pathItems: {
+						Existing: { get: { responses: { 200: { description: "ok" } } } },
+					},
+					schemas: {
+						Anchor: { $ref: "#anchor" },
+						RootRef: { $ref: "#" },
+						NonString: { $ref: 123 },
+						BadPercent: { $ref: "#/components/schemas/%E0%A4%A" },
+						ObjEnum: { type: "object", enum: ["bad"] },
+					},
+				},
+			}),
+		);
+		expect(problems).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					pointer: ["paths", "/op", "get", "$ref"],
+					code: ProblemCode.UnsupportedRef,
+					message: expect.stringContaining("An operation cannot be a $ref"),
+				}),
+				expect.objectContaining({
+					pointer: ["paths", "/op", "post"],
+					code: ProblemCode.InvalidValue,
+					message: expect.stringContaining("left out"),
+				}),
+				expect.objectContaining({
+					pointer: ["components", "schemas", "Anchor", "$ref"],
+					code: ProblemCode.UnsupportedRef,
+					message: expect.stringContaining("Unsupported local $ref"),
+				}),
+				expect.objectContaining({
+					pointer: ["components", "schemas", "RootRef", "$ref"],
+					code: ProblemCode.UnsupportedRef,
+					message: expect.stringContaining("Unsupported local $ref"),
+				}),
+				expect.objectContaining({
+					pointer: ["components", "schemas", "NonString", "$ref"],
+					code: ProblemCode.InvalidValue,
+				}),
+				expect.objectContaining({
+					pointer: ["components", "schemas", "BadPercent", "$ref"],
+					code: ProblemCode.UnresolvableRef,
+				}),
+				expect.objectContaining({
+					pointer: ["components", "schemas", "ObjEnum", "enum", "0"],
+					code: ProblemCode.InvalidValue,
+				}),
+			]),
+		);
+		expect(text).toContain("export interface operations {}\n");
+	});
+
+	it("disambiguates colliding $schema_* alias names and handles falsy consts, readOnly+writeOnly, jsDoc, and empty patternProperties", () => {
+		const { text, problems } = generateOpenApiTypes(
+			doc({
+				components: {
+					schemas: {
+						"A-B": { type: "array", items: { $ref: "#/components/schemas/A-B" } },
+						A_B: { type: "array", items: { $ref: "#/components/schemas/A_B" } },
+						FalsyConsts: {
+							type: "object",
+							properties: {
+								f: { const: false },
+								z: { const: 0 },
+								e: { const: "" },
+								a: { const: [] },
+								o: { const: {} },
+							},
+						},
+						DocAndMarkers: {
+							type: "object",
+							properties: {
+								both: {
+									title: "Title",
+									description: "Ends comment */ safely\nnext line",
+									format: "uuid",
+									deprecated: true,
+									default: "abc",
+									type: "string",
+									readOnly: true,
+									writeOnly: true,
+								},
+							},
+						},
+						EmptyPatternBase: {
+							type: "object",
+							patternProperties: {},
+							properties: { a: { type: "string" } },
+						},
+						ExtendsEmptyPattern: {
+							allOf: [{ $ref: "#/components/schemas/EmptyPatternBase" }],
+							required: ["missingKey"],
+						},
+					},
+				},
+			}),
+			{ readWriteMarkers: true },
+		);
+		expect(problems).toEqual([]);
+		expect(text).toContain("type $schema_A_B = $schema_A_B[];");
+		expect(text).toContain("type $schema_A_B_ = $schema_A_B_[];");
+		expect(text).toContain("f?: false;");
+		expect(text).toContain("z?: 0;");
+		expect(text).toContain('e?: "";');
+		expect(text).toContain("a?: never[];");
+		expect(text).toContain("o?: Record<string, never>;");
+		// Both readOnly and writeOnly cancel out marker wrapping.
+		expect(text).toContain("both: string;");
+		expect(text).not.toContain("$Read<string>");
+		expect(text).not.toContain("$Write<string>");
+		// JSDoc escapes `*/` and formats multiline comments.
+		expect(text).toContain("Ends comment *\\/ safely\n * next line");
+		expect(text).toContain("@deprecated");
+		expect(text).toContain('@default "abc"');
+		// Empty patternProperties does not promote nonexistent keys with WithRequired.
+		expect(text).not.toContain("WithRequired");
+	});
 });

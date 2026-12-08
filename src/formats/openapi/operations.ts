@@ -59,8 +59,11 @@ export class OperationEmitter {
 
 	pathItem(item: Json, path: string, location: Location): Type {
 		const sharedEntries = locatedList(item.parameters, at(location, "parameters"));
-		const sharedResolved = this.#resolveParameters(sharedEntries);
-		const members = [this.#parametersMember(sharedResolved, `${path}/parameters`)];
+		const sharedByKey = new Map<string, ResolvedLocatedParameter>();
+		for (const entry of this.#resolveParameters(sharedEntries)) {
+			sharedByKey.set(`${entry.resolved.in}\0${entry.resolved.name}`, entry);
+		}
+		const members = [this.#parametersMember([...sharedByKey.values()], `${path}/parameters`)];
 		for (const method of methods) {
 			const operation = item[method];
 			const operationLocation = at(location, method);
@@ -72,7 +75,7 @@ export class OperationEmitter {
 				this.#ctx.report(
 					operationLocation,
 					ProblemCode.InvalidValue,
-					"Expected an operation object",
+					"Expected an operation object; left out",
 				);
 				members.push(`${method}?: never;`);
 				continue;
@@ -83,10 +86,7 @@ export class OperationEmitter {
 				type = this.#schema.refType(operation.$ref, at(operationLocation, "$ref"), "operation");
 			} else {
 				// An operation's parameter replaces the path item's one with the same name and location.
-				const merged = new Map<string, ResolvedLocatedParameter>();
-				for (const entry of sharedResolved) {
-					merged.set(`${entry.resolved.in}\0${entry.resolved.name}`, entry);
-				}
+				const merged = new Map(sharedByKey);
 				const opEntries = locatedList(operation.parameters, at(operationLocation, "parameters"));
 				for (const entry of this.#resolveParameters(opEntries)) {
 					merged.set(`${entry.resolved.in}\0${entry.resolved.name}`, entry);
@@ -119,7 +119,7 @@ export class OperationEmitter {
 	}
 
 	parameterType(parameter: Json, path: string, location: Location): Type {
-		return parameter.schema
+		return parameter.schema !== undefined
 			? this.#schema.schemaType(parameter.schema, path, at(location, "schema"))
 			: STRING;
 	}
@@ -174,7 +174,9 @@ export class OperationEmitter {
 	}
 
 	headerType(header: Json, path: string, location: Location): Type {
-		if (header.schema) return this.#schema.schemaType(header.schema, path, at(location, "schema"));
+		if (header.schema !== undefined) {
+			return this.#schema.schemaType(header.schema, path, at(location, "schema"));
+		}
 		if (header.content) {
 			const members = this.#contentMembers({
 				content: header.content,
@@ -232,7 +234,7 @@ export class OperationEmitter {
 		if (isObject(parameter) && "$ref" in parameter) {
 			resolved = resolveRefLoosely(this.#ctx.doc, parameter.$ref);
 			if (!isObject(resolved)) {
-				this.#schema.refType(parameter.$ref, at(location, "$ref"), "parameters");
+				this.#schema.refType(parameter.$ref, at(location, "$ref"), "parameters", "left out");
 				return undefined;
 			}
 		}
@@ -303,9 +305,10 @@ export class OperationEmitter {
 			} else if (allowRef && "$ref" in media) {
 				type = this.#schema.schemaType(media, mediaPath, mediaLocation);
 			} else {
-				type = media.schema
-					? this.#schema.schemaType(media.schema, mediaPath, at(mediaLocation, "schema"))
-					: UNKNOWN;
+				type =
+					media.schema !== undefined
+						? this.#schema.schemaType(media.schema, mediaPath, at(mediaLocation, "schema"))
+						: UNKNOWN;
 			}
 			return `${jsDoc(media)}${propertyKey(mediaType)}: ${type.text};`;
 		});
