@@ -44,27 +44,17 @@ export function parsePointer(ref: unknown): string[] | undefined {
 	return pointer.split("/").map((s) => s.replaceAll("~1", "/").replaceAll("~0", "~"));
 }
 
-function asComponentNodeKey(raw: string): raw is ComponentNodeKey {
-	return raw.includes("\0");
-}
+// The two functions below are the only makers of their branded keys, hence the assertions.
 
 /** Canonical branded key for a `(ComponentKind, name)` component node. */
 export function componentNodeKey(kind: ComponentKind, name: string): ComponentNodeKey {
-	const key = `${kind}\0${name}`;
-	if (!asComponentNodeKey(key)) throw new Error("Unreachable: missing separator");
-	return key;
-}
-
-function asPointerKey(_raw: string): _raw is PointerKey {
-	return true;
+	return `${kind}\0${name}` as ComponentNodeKey;
 }
 
 /** Canonical branded key for a decoded JSON pointer segment sequence. */
 export function toPointerKey(pointer: readonly string[]): PointerKey {
 	// Not a join: a separator can occur in a segment, and two pointers would then share a key.
-	const key = JSON.stringify(pointer);
-	if (!asPointerKey(key)) throw new Error("Unreachable");
-	return key;
+	return JSON.stringify(pointer) as PointerKey;
 }
 
 /** Canonical branded key for a local JSON pointer string or URI-fragment `$ref` (normalizes `%`-encoding). */
@@ -200,7 +190,7 @@ export function createProblemReporter(): { problems: Problem[]; report: ReportPr
 	const keys = new Set<string>();
 	const report: ReportProblem = (location, code, message) => {
 		const pointer = segments(location);
-		const key = `${code}\0${pointer.join("\0")}`;
+		const key = JSON.stringify([code, ...pointer]);
 		if (keys.has(key)) return;
 		keys.add(key);
 		problems.push({ pointer, code, message: `${message} (at ${formatPointer(pointer)})` });
@@ -235,9 +225,4 @@ export function resolveRefLoosely(doc: Json, ref: unknown, visited: string[] = [
 		return resolveRefLoosely(doc, node.$ref, [...visited, node.$ref]);
 	}
 	return node;
-}
-
-export function lastSegment(ref: string): string {
-	const parts = (parsePointer(ref.slice(ref.indexOf("#"))) ?? []).filter(Boolean);
-	return parts.at(-1) ?? "";
 }

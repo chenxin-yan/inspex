@@ -19,9 +19,10 @@ import {
 	at,
 	componentOf,
 	escapePointer,
-	lastSegment,
+	formatPointer,
 	parsePointer,
 	reachesSchema,
+	refToPointerKey,
 	resolvePointer,
 	resolveRefLoosely,
 	segments,
@@ -266,16 +267,15 @@ export class SchemaEmitter {
 
 		const members: string[] = [];
 		if ((schema.allOf || schema.anyOf) && !schema.discriminator) {
-			// As upstream, only a component schema is tagged: `path` names the enclosing component for an
-			// inline schema (`items`, a property), which would get that component's tag.
-			const component = componentOf(segments(location));
-			if (
-				component?.kind === "schemas" &&
-				!this.#ctx.analysis.isDiscriminatorHandledLocation(location)
-			) {
-				const discriminator = this.#ctx.analysis.discriminatorAtLocation(location);
-				if (discriminator) members.push(discriminatorProperty(discriminator, component.name));
-			}
+			// As upstream, a schema is tagged only where it is emitted under its own pointer (a component, a
+			// `$defs` entry): the `path` of an inline schema (`items`, a property) is its parent's, whose name
+			// it would be tagged with.
+			const pointer = segments(location);
+			const discriminator =
+				path === formatPointer(pointer) &&
+				!this.#ctx.analysis.isDiscriminatorHandledLocation(location) &&
+				this.#ctx.analysis.discriminatorAtLocation(location);
+			if (discriminator) members.push(discriminatorProperty(discriminator, pointer));
 		}
 		const properties = isObject(schema.properties) ? schema.properties : {};
 		const additional = schema.additionalProperties;
@@ -449,15 +449,14 @@ function allOfDiscriminator(analysis: DocumentAnalysis, item: unknown): Discrimi
 	return parseDiscriminator(item.discriminator);
 }
 
-function discriminatorProperty(discriminator: Discriminator, name: string): string {
-	let value = name;
-	if (discriminator.mapping) {
-		const match = Object.entries(discriminator.mapping).find(([, v]) =>
-			v.startsWith("#") ? lastSegment(v) === value : v === value,
-		);
-		if (match) value = match[0];
-	}
-	return `${propertyKey(discriminator.propertyName)}: ${literal(value).text};`;
+/** The tag of the schema at `pointer`: the value a mapping gives it (by $ref or by bare name), or its name. */
+function discriminatorProperty(discriminator: Discriminator, pointer: readonly string[]): string {
+	const name = pointer.at(-1) ?? "";
+	const key = toPointerKey(pointer);
+	const mapped = Object.entries(discriminator.mapping ?? {}).find(([, target]) =>
+		target.startsWith("#") ? refToPointerKey(target) === key : target === name,
+	);
+	return `${propertyKey(discriminator.propertyName)}: ${literal(mapped ? mapped[0] : name).text};`;
 }
 
 /** The keys of `#schemaCore`'s type, or undefined where it emits none. */
