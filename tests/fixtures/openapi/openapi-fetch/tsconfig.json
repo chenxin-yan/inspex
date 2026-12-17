@@ -1,5 +1,5 @@
 {
 	"extends": "../tsconfig.base.json",
 	"include": ["src/acme.openapi.jsonc", "src/app.ts"],
-	"contentMappers": [{ "package": "inspex", "extensions": [".openapi.jsonc"] }]
+	"contentMappers": [{ "package": "inspex" }]
 }

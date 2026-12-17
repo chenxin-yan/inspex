@@ -99,14 +99,10 @@ describe("the register option", () => {
 	);
 
 	it(
-		"reports two files with the same name, naming both",
+		"lets TypeScript reject incompatible registrations under one name",
 		() => {
 			const lines = run("register", ["-p", "tsconfig.clash.json", "--runExternalCode"], 2);
-			const clash = lines.filter((line) => line.includes("inspex7"));
-			expect(clash).toHaveLength(1);
-			expect(clash[0]).toMatch(
-				/^(src|other)\/users\.openapi\.jsonc\(1,1\): error inspex7: Two specs register the name "users" in interface Specs of "fake-client": (src\/users\.openapi\.jsonc and other\/users\.openapi\.jsonc|other\/users\.openapi\.jsonc and src\/users\.openapi\.jsonc)\. Rename one of the files\.$/,
-			);
+			expect(lines).toContainEqual(expect.stringMatching(/error TS2717: .*users/));
 		},
 		tscTimeout,
 	);
@@ -127,9 +123,9 @@ describe("the register option", () => {
 
 describe("problems in specs", () => {
 	it(
-		"are reported at their place in the spec, next to the program's other errors, and the rest stays typed",
+		"uses safe fallback types without turning recoverable problems into parse errors",
 		() => {
-			const lines = run("problems", ["-p", ".", "--runExternalCode"], 2);
+			const lines = run("problems", ["-p", "tsconfig.recoverable.json", "--runExternalCode"], 2);
 			expect(lines).toEqual([
 				// An unrelated type error still shows: a plain mapper diagnostic would hide it.
 				"src/app.ts(10,14): error TS2322: Type 'string' is not assignable to type 'number'.",
@@ -138,14 +134,15 @@ describe("problems in specs", () => {
 				"src/app.ts(12,33): error TS2339: Property 'anything' does not exist on type 'operations'.",
 				// An unresolvable $ref is `unknown`, not `any`.
 				"src/app.ts(14,14): error TS2322: Type 'unknown' is not assignable to type 'string'.",
-				`src/broken.openapi.jsonc(6,35): error inspex3: Duplicate operationId "same", first used at #/paths/~1a/get/operationId; this operation is typed inline in paths and left out of operations (at #/paths/~1b/get/operationId)`,
-				`src/broken.openapi.jsonc(11,91): error inspex4: Cannot resolve $ref "#/components/schemas/Missing"; typed as unknown (at #/paths/~1c/get/responses/200/content/application~1json/schema/$ref)`,
-				`src/broken.openapi.jsonc(12,91): error inspex5: External $ref "./other.json#/Thing" is not supported (inspex reads one file); typed as unknown (at #/paths/~1c/get/responses/201/content/application~1json/schema/$ref)`,
-				// Two unresolved parameters, each reported, and a path item that is not an object.
-				`src/broken.openapi.jsonc(18,30): error inspex4: Cannot resolve $ref "#/components/parameters/One"; left out (at #/paths/~1d/get/parameters/0/$ref)`,
-				`src/broken.openapi.jsonc(18,73): error inspex4: Cannot resolve $ref "#/components/parameters/Two"; left out (at #/paths/~1d/get/parameters/1/$ref)`,
-				"src/broken.openapi.jsonc(22,11): error inspex6: Expected a path item object; left out (at #/paths/~1bad)",
-				`src/broken.openapi.jsonc(26,113): error inspex4: Cannot resolve $ref "#/components/examples/X"; typed as unknown (at #/components/schemas/Good/properties/bad/$ref)`,
+			]);
+		},
+		tscTimeout,
+	);
+
+	it(
+		"reports unreadable documents as native parse errors before checking the program",
+		() => {
+			expect(run("problems", ["-p", ".", "--runExternalCode"], 2)).toEqual([
 				"src/invalid.openapi.jsonc(3,31): error inspex1: Invalid JSONC: Expected ',' or '}'.",
 				"src/notes.openapi.yaml(1,1): error inspex2: inspex reads files named <name>.openapi.jsonc; register only that extension for inspex.",
 				"src/swagger.openapi.jsonc(1,14): error inspex2: Swagger 2.0 is not supported: convert the document to OpenAPI 3.0 or 3.1.",
@@ -155,17 +152,11 @@ describe("problems in specs", () => {
 	);
 });
 
-describe("where the mapper does not run, the import does not resolve", () => {
-	const unresolved = [
-		"src/app.ts(1,52): error TS2307: Cannot find module './acme.openapi.jsonc' or its corresponding type declarations.",
-		"src/fetch.ts(2,40): error TS2307: Cannot find module './acme.openapi.jsonc' or its corresponding type declarations.",
-	];
-
+describe("when the mapper cannot run", () => {
 	it(
 		"TypeScript 7.1 without --runExternalCode",
 		() => {
 			expect(run("basic", ["-p", "."], 2)).toEqual([
-				...unresolved,
 				"tsconfig.json(4,2): error TS18068: Content mappers require the '--runExternalCode' command line flag to be enabled.",
 			]);
 		},
@@ -175,7 +166,10 @@ describe("where the mapper does not run, the import does not resolve", () => {
 	it(
 		"TypeScript 7.0",
 		() => {
-			expect(run("basic", ["-p", "."], 1, "typescript-7.0")).toEqual(unresolved);
+			expect(run("basic", ["-p", "."], 1, "typescript-7.0")).toEqual([
+				"src/app.ts(1,52): error TS2307: Cannot find module './acme.openapi.jsonc' or its corresponding type declarations.",
+				"src/fetch.ts(2,40): error TS2307: Cannot find module './acme.openapi.jsonc' or its corresponding type declarations.",
+			]);
 			expect(run("basic", ["-p", ".", "--runExternalCode"], 1, "typescript-7.0")).toEqual([
 				"error TS5023: Unknown compiler option '--runExternalCode'.",
 			]);

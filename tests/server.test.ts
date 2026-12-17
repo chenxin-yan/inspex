@@ -67,7 +67,7 @@ it(
 			frame("not json"),
 			frame('{"jsonrpc":"2.0","id":4,"method":"nope","params":{}}'),
 			frame(
-				'{"jsonrpc":"2.0","id":5,"method":"openProject","params":{"configFileName":"","projectHandle":"p","options":"bad"}}',
+				'{"jsonrpc":"2.0","id":5,"method":"openProject","params":{"configFileName":"","projectHandle":"p","compilerOptions":{},"options":"bad"}}',
 			),
 			frame('{"jsonrpc":"2.0","id":6,"method":"closeProject","params":{"projectHandle":"p"}}'),
 			frame('{"jsonrpc":"2.0","id":null,"method":"closeProject","params":{"projectHandle":"p"}}'),

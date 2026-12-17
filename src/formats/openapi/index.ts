@@ -201,8 +201,8 @@ export function mapOpenApiJsonc(content: string, options: GenerateOptions): Mapp
 			problems: [{ start: 0, length: 0, code: ProblemCode.InternalError, message }],
 		};
 	}
-	// Locating needs another pass over the whole text; most specs have nothing to locate.
-	if (!result.problems.length) return { text: result.text, problems: [] };
+	// TypeScript reserves mapper diagnostics for parse errors. Recoverable problems only affect types.
+	if (result.text !== undefined) return { text: result.text, problems: [] };
 	const ranges = locateJsonPointers(
 		content,
 		result.problems.map((p) => p.pointer),

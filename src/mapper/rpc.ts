@@ -115,22 +115,20 @@ function parseInitializeParams(p: Record<string, unknown>): InitializeParams | u
 		return undefined;
 	}
 	if (p.locale !== undefined && !isString(p.locale)) return undefined;
-	if (p.protocolVersion !== undefined && !isString(p.protocolVersion)) return undefined;
 	return {
 		positionEncodings: p.positionEncodings.filter(isPositionEncoding),
 		...(p.locale !== undefined ? { locale: p.locale } : {}),
-		...(p.protocolVersion !== undefined ? { protocolVersion: p.protocolVersion } : {}),
 	};
 }
 
 function parseOpenProjectParams(p: Record<string, unknown>): OpenProjectParams | undefined {
 	if (!isString(p.configFileName) || !isString(p.projectHandle)) return undefined;
-	if (p.compilerOptions !== undefined && !isRecord(p.compilerOptions)) return undefined;
+	if (!isRecord(p.compilerOptions)) return undefined;
 	return {
 		configFileName: p.configFileName,
 		projectHandle: p.projectHandle,
 		options: p.options,
-		compilerOptions: p.compilerOptions ?? {},
+		compilerOptions: p.compilerOptions,
 	};
 }
 

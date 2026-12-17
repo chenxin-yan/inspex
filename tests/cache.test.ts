@@ -47,7 +47,7 @@ beforeAll(() => {
 				types: [],
 			},
 			files,
-			contentMappers: [{ package: "inspex", extensions: [".openapi.jsonc"] }],
+			contentMappers: [{ package: "inspex" }],
 		});
 	writeFileSync(join(project, "tsconfig.json"), config(["app.ts"]));
 	writeFileSync(join(project, "tsconfig.probe.json"), config(["probe.ts"]));

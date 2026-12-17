@@ -103,7 +103,7 @@ describe("createRpcHandler", () => {
 					jsonrpc: "2.0",
 					id: 1,
 					method: "initialize",
-					params: { positionEncodings: ["utf-32", "utf-16"], locale: "en", protocolVersion: "1.0" },
+					params: { positionEncodings: ["utf-32", "utf-16"], locale: "en" },
 				}),
 			),
 		).toEqual([
@@ -116,7 +116,12 @@ describe("createRpcHandler", () => {
 					jsonrpc: "2.0",
 					id: 2,
 					method: "openProject",
-					params: { configFileName: "", projectHandle: "p", options: { readWriteMarkers: false } },
+					params: {
+						configFileName: "",
+						projectHandle: "p",
+						compilerOptions: {},
+						options: { readWriteMarkers: false },
+					},
 				}),
 			),
 		).toEqual([{ jsonrpc: "2.0", id: 2, result: {} }]);
@@ -175,7 +180,7 @@ describe("createRpcHandler", () => {
 					jsonrpc: "2.0",
 					id: 1,
 					method: "openProject",
-					params: { configFileName: "", projectHandle: "p", options: ["bad"] },
+					params: { configFileName: "", projectHandle: "p", compilerOptions: {}, options: ["bad"] },
 				}),
 			),
 		).toEqual([
@@ -244,7 +249,7 @@ describe("createRpcHandler", () => {
 				JSON.stringify({
 					id: 3,
 					method: "initialize",
-					params: { positionEncodings: ["utf-16"], protocolVersion: 123 },
+					params: { positionEncodings: ["utf-16"], locale: 123 },
 				}),
 			),
 		).toEqual([
@@ -254,6 +259,21 @@ describe("createRpcHandler", () => {
 			send(
 				JSON.stringify({
 					id: 4,
+					method: "openProject",
+					params: { configFileName: "", projectHandle: "p" },
+				}),
+			),
+		).toEqual([
+			{
+				jsonrpc: "2.0",
+				id: 4,
+				error: { code: -32_602, message: "Invalid params for openProject" },
+			},
+		]);
+		expect(
+			send(
+				JSON.stringify({
+					id: 5,
 					method: "initialize",
 					params: { positionEncodings: ["utf-8"] },
 				}),
@@ -261,7 +281,7 @@ describe("createRpcHandler", () => {
 		).toEqual([
 			{
 				jsonrpc: "2.0",
-				id: 4,
+				id: 5,
 				error: { code: -32_603, message: "inspex needs the utf-16 position encoding." },
 			},
 		]);

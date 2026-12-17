@@ -62,19 +62,14 @@ describe("the .openapi.jsonc format", () => {
 		});
 	});
 
-	it("locates a problem at the value its pointer names, and an object by its opening bracket", () => {
+	it("does not turn recoverable problems into file diagnostics", () => {
 		const content = `{
 	"openapi": "3.1.0",
 	"paths": { "/a": { "get": { "responses": { "200": { "$ref": "#/nope" } } } } },
-	// comments do not move positions
 	"components": { "schemas": { "A": { "properties": { "x": 5 } } } }
 }`;
-		const problems = map(content)?.problems ?? [];
-		expect(
-			problems.map(({ start, length, code }) => [content.slice(start, start + length), code]),
-		).toEqual([
-			['"#/nope"', ProblemCode.UnresolvableRef],
-			["5", ProblemCode.InvalidValue],
-		]);
+		const result = map(content);
+		expect(result?.text).toContain("unknown");
+		expect(result?.problems).toEqual([]);
 	});
 });
