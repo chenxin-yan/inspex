@@ -1,6 +1,10 @@
 # inspex
 
-Import an OpenAPI document in TypeScript and get its types, with no generation step. `inspex` is a [TypeScript 7.1 content mapper](https://devblogs.microsoft.com/typescript/announcing-typescript-7-1/#content-mappers): the compiler hands it `acme.openapi.jsonc` and gets back `paths`, `components` and `operations` in the shapes [openapi-typescript](https://openapi-ts.dev) emits. inspex emits types only and has no runtime code: use the types directly, or with any tool that accepts openapi-typescript's `paths`.
+`inspex` is a [TypeScript 7.1 content mapper](https://devblogs.microsoft.com/typescript/announcing-typescript-7-1/#content-mappers) for specifications and structured documents. Import the types they describe directly into TypeScript, with no separate code generation step.
+
+Today, inspex supports only **OpenAPI 3.0 and 3.1 in JSONC**. From `acme.openapi.jsonc`, you get types for the API's endpoints, requests and responses, not the shape of the JSON document itself.
+
+The module exports `paths`, `components` and `operations` in the shapes [openapi-typescript](https://openapi-ts.dev) emits. Use them directly or with any tool that accepts openapi-typescript's `paths`. No runtime code is added to your application.
 
 ## Requirements
 

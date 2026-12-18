@@ -1,7 +1,7 @@
 {
 	"name": "inspex",
 	"version": "0.2.0",
-	"description": "TypeScript content mappers: import a spec file and get its types, with no generation step",
+	"description": "TypeScript content mapper for specifications and structured documents. Import the types they describe without a separate code generation step.",
 	"type": "module",
 	"sideEffects": false,
 	"license": "MIT",
