@@ -42,9 +42,19 @@ export interface CloseProjectParams {
 	projectHandle: string;
 }
 
+export const SpanMapKind = { Atom: 1 } as const;
+
 export interface MappedOutput {
 	text: string;
 	extension: ".ts";
+	mappings?: [
+		virtualStart: number,
+		virtualLength: number,
+		originalStart: number,
+		originalLength: number,
+		kind: typeof SpanMapKind.Atom,
+		features: 0,
+	][];
 }
 
 export interface TransformResult extends MappedOutput {

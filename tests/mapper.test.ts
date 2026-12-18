@@ -102,7 +102,9 @@ describe("the register option", () => {
 		"lets TypeScript reject incompatible registrations under one name",
 		() => {
 			const lines = run("register", ["-p", "tsconfig.clash.json", "--runExternalCode"], 2);
-			expect(lines).toContainEqual(expect.stringMatching(/error TS2717: .*users/));
+			expect(lines).toContainEqual(
+				expect.stringMatching(/users\.openapi\.jsonc\(1,1\): error TS2717: .*users/),
+			);
 		},
 		tscTimeout,
 	);

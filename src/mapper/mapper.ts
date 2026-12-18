@@ -4,13 +4,14 @@ import { formatOf, unsupportedDocumentMessage } from "../formats/index.ts";
 import { ProblemCode, type SpecProblem } from "../problems.ts";
 import { createProjectCache, type ProjectCache } from "./cache.ts";
 import { type MapperOptions, parseOptions } from "./options.ts";
-import type {
-	InitializeParams,
-	InitializeResult,
-	OpenProjectParams,
-	OpenProjectResult,
-	TransformParams,
-	TransformResult,
+import {
+	type InitializeParams,
+	type InitializeResult,
+	type OpenProjectParams,
+	type OpenProjectResult,
+	SpanMapKind,
+	type TransformParams,
+	type TransformResult,
 } from "./protocol.ts";
 
 interface Project {
@@ -94,9 +95,19 @@ export class Mapper {
 		};
 		const { register } = project.options;
 		if (register) {
-			// Let TypeScript check the augmentation, including conflicts between specs.
-			const registration = spec.format.registrationText({ fileName, name: spec.name, register });
-			result.supplemental = [{ text: `${registration}export {};\n`, extension: ".ts" }];
+			const { text, nameStart, nameLength } = spec.format.registration({
+				fileName,
+				name: spec.name,
+				register,
+			});
+			result.supplemental = [
+				{
+					text: `${text}export {};\n`,
+					extension: ".ts",
+					// The name comes from the filename, so anchor its diagnostics at the start of the spec.
+					mappings: [[nameStart, nameLength, 0, 0, SpanMapKind.Atom, 0]],
+				},
+			];
 		}
 		return result;
 	}

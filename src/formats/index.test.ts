@@ -28,11 +28,11 @@ describe("formatOf", () => {
 		const spec = formatOf("dir/billing.openapi.jsonc");
 		expect(spec).toBeDefined();
 		expect(
-			spec?.format.registrationText({
+			spec?.format.registration({
 				fileName: "dir/billing.openapi.jsonc",
 				name: spec.name,
 				register: { module: "@acme/client", interface: "Specs" },
-			}),
+			}).text,
 		).toBe(
 			`declare module "@acme/client" {
 interface Specs {
