@@ -5,7 +5,6 @@
 	"contentMappers": [
 		{
 			"package": "inspex",
-			"extensions": [".openapi.jsonc"],
 			"options": { "register": { "module": "fake-client", "interface": "Specs" } }
 		}
 	]

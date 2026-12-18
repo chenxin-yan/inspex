@@ -1,7 +1,7 @@
 name: Changeset Status
 
 on:
-  pull_request_target:
+  pull_request:
 
 permissions: {}
 
@@ -20,11 +20,11 @@ jobs:
     outputs:
       comment-body: ${{ steps.pr-status.outputs.comment-body }}
     steps:
-      # pull_request_target must not execute PR code. Keep the default base
-      # checkout; the status action reads the PR in a temporary worktree.
+      # The status action fetches the PR head into a separate worktree.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
 
       - name: Generate Changesets status
@@ -33,6 +33,8 @@ jobs:
 
   pr-comment:
     needs: pr-status
+    # Fork and Dependabot pull requests receive a read-only token.
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

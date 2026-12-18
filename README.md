@@ -1,13 +1,10 @@
 # inspex
 
-Import an OpenAPI document in TypeScript and get its types, with no generation step. `inspex` is a [TypeScript 7.1 content mapper](https://devblogs.microsoft.com/typescript/announcing-typescript-7-1-beta/#content-mappers): the compiler hands it `acme.openapi.jsonc` and gets back `paths`, `components` and `operations` in the shapes [openapi-typescript](https://openapi-ts.dev) emits. inspex emits types only and has no runtime code: use the types directly, or with any tool that accepts openapi-typescript's `paths`.
-
-> [!WARNING]
-> Content mappers need TypeScript 7.1, which is in beta. Where the mapper does not run, the import does not resolve: see [Limits](#limits).
+Import an OpenAPI document in TypeScript and get its types, with no generation step. `inspex` is a [TypeScript 7.1 content mapper](https://devblogs.microsoft.com/typescript/announcing-typescript-7-1/#content-mappers): the compiler hands it `acme.openapi.jsonc` and gets back `paths`, `components` and `operations` in the shapes [openapi-typescript](https://openapi-ts.dev) emits. inspex emits types only and has no runtime code: use the types directly, or with any tool that accepts openapi-typescript's `paths`.
 
 ## Requirements
 
-- TypeScript 7.1 or later (today `typescript@beta`, 7.1.0-beta), run with `--runExternalCode`.
+- TypeScript 7.1 or later, run with `--runExternalCode`.
 - Node.js 26 or later on `PATH`: the compiler starts the mapper with `node`.
 
 `inspex` has no dependencies; TypeScript is its only peer dependency.
@@ -15,21 +12,21 @@ Import an OpenAPI document in TypeScript and get its types, with no generation s
 ## Install
 
 ```sh
-npm install --save-dev inspex typescript@beta
+npm install --save-dev inspex typescript@7
 ```
 
-Register the mapper in `tsconfig.json` (at the top level, not in `compilerOptions`):
+Register the mapper in `tsconfig.json` (at the top level, not in `compilerOptions`). It handles `.openapi.jsonc` by default:
 
 ```jsonc
 {
 	"compilerOptions": {
 		// ...
 	},
-	"contentMappers": [{ "package": "inspex", "extensions": [".openapi.jsonc"] }],
+	"contentMappers": [{ "package": "inspex" }],
 }
 ```
 
-and pass `--runExternalCode` to every `tsc` call; the flag cannot be set in `tsconfig.json`:
+Pass `--runExternalCode` to every `tsc` call; the flag cannot be set in `tsconfig.json`:
 
 ```json
 { "scripts": { "check:types": "tsc --noEmit --runExternalCode" } }
@@ -42,7 +39,7 @@ A content mapper is a program the compiler runs, so the opt-in never comes from 
 - VS Code: trust the workspace and grant the content mapper permission when asked.
 - Editors that start TypeScript's language server themselves (`tsc --lsp --stdio`): pass `runExternalCode: true` in the server's initialization options (Neovim: `init_options = { runExternalCode = true }` in that server's configuration).
 
-Without it the editor shows `Cannot find module './acme.openapi.jsonc'`.
+Open the workspace that contains the installed `inspex` package. The language server will not load a mapper from outside the workspace.
 
 ### Options
 
@@ -130,7 +127,7 @@ call("billing", "getInvoice");
 call("billing", "getInvoce"); // error: not an operationId of billing.openapi.jsonc
 ```
 
-Two files with the same name (in different folders) cannot register in one program: one of them is an error that names both paths. Without `register`, nothing is augmented.
+Use unique spec names across folders. TypeScript merges registrations under the same name and reports `TS2717` if their types conflict. Without `register`, nothing is augmented.
 
 ## File names and formats
 
@@ -148,9 +145,10 @@ Generated declarations are cached in `node_modules/.cache/inspex` next to `tscon
 
 ## Limits
 
-- There is no fallback: where the mapper does not run, the import does not resolve. That is TypeScript 7.0 and older, 7.1 without `--runExternalCode`, editors that have not allowed it ([Editors](#editors)), and type-aware linters such as oxlint's tsgolint until they run content mappers.
-- One file per spec: a `$ref` to another file or a URL is `unknown` and an error. YAML, OpenAPI 3.2 and Swagger 2.0 are not supported.
-- The types equal openapi-typescript's, except where its output is wrong or does not compile; there inspex emits the correct type, or `unknown` and an error at its place in the spec. A few constructs, such as a 3.1 `$ref` with sibling keywords, are ignored as openapi-typescript does.
+- There is no fallback. Without `--runExternalCode`, `tsc` reports `TS18068`. Editors need permission too ([Editors](#editors)). TypeScript 7.0 and earlier cannot resolve the import, nor can tools that don't run mappers, such as oxlint's tsgolint.
+- inspex generates types, not a validation report. Broken references and duplicate operation IDs no longer fail `tsc` on their own. Run a separate OpenAPI validator in CI if you need that check. Invalid JSONC and unsupported documents are parse errors: fix them before `tsc` will report type errors.
+- One file per spec: a `$ref` to another file or a URL becomes `unknown` or is omitted. YAML, OpenAPI 3.2 and Swagger 2.0 are not supported.
+- The types equal openapi-typescript's, except where its output is wrong or does not compile; there inspex emits the correct type, or `unknown`. A few constructs, such as a 3.1 `$ref` with sibling keywords, are ignored as openapi-typescript does.
 - `tsc --build`, `--watch` and declaration emit are not tested yet, and no editor was run end to end (only TypeScript's language server).
 
 The diagnostics, every difference from openapi-typescript, what each keyword becomes, and the measured cost are in the [reference](https://github.com/chenxin-yan/inspex/blob/main/docs/reference.md).

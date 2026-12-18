@@ -1,12 +1,10 @@
-// The parts of TypeScript's content mapper protocol (microsoft/typescript-go#4712, amended by
-// microsoft/TypeScript#63936) that inspex uses. TypeScript sends JSON-RPC 2.0 requests over stdio.
+// The subset of typescript/schemas/contentmapper.schema.json that inspex uses over JSON-RPC 2.0.
 
 export type PositionEncoding = "utf-8" | "utf-16";
 
 export interface InitializeParams {
 	positionEncodings: PositionEncoding[];
 	locale?: string;
-	protocolVersion?: string;
 }
 
 export interface InitializeResult {
@@ -44,30 +42,22 @@ export interface CloseProjectParams {
 	projectHandle: string;
 }
 
-export const DiagnosticDirectivePolicy = { Ignore: 0, Expect: 1 } as const;
-export type DiagnosticDirectivePolicy =
-	(typeof DiagnosticDirectivePolicy)[keyof typeof DiagnosticDirectivePolicy];
-
-export type MappedDiagnosticDirective = [
-	originalStart: number,
-	originalLength: number,
-	virtualStart: number,
-	virtualEnd: number,
-	policy: DiagnosticDirectivePolicy,
-	unusedExpectDirectiveIndex: number,
-];
-
-export interface DiagnosticDirectives {
-	unusedExpectDirectiveDiagnostics: { code: number; messageText: string }[];
-	directives: MappedDiagnosticDirective[];
-}
+export const SpanMapKind = { Atom: 1 } as const;
 
 export interface MappedOutput {
 	text: string;
 	extension: ".ts";
-	diagnosticDirectives?: DiagnosticDirectives;
+	mappings?: [
+		virtualStart: number,
+		virtualLength: number,
+		originalStart: number,
+		originalLength: number,
+		kind: typeof SpanMapKind.Atom,
+		features: 0,
+	][];
 }
 
 export interface TransformResult extends MappedOutput {
+	diagnostics?: { start: number; length: number; code: number; messageText: string }[];
 	supplemental?: MappedOutput[];
 }

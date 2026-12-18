@@ -1,6 +1,18 @@
+# Remove after 2026-12-18 21:08 UTC, once the compiler and its native binaries are 24 hours old.
+minimumReleaseAgeExclude:
+  - typescript@7.1.2
+  - "@typescript/typescript-*@7.1.2"
+
 overrides:
   # Vite plugins resolve the same Vite+ core that `vp pack` and `vp test` run on.
   vite@*: npm:@voidzero-dev/vite-plus-core@1.4.0
+  # The test oracle needs the TypeScript 5 printer, not the project's TypeScript 7.
+  "openapi-typescript>typescript:peer": "-"
+
+packageExtensions:
+  openapi-typescript:
+    dependencies:
+      typescript: 5.9.3
 
 # Vite+ core has its own version, outside plugins' upstream `vite` peer ranges.
 peerDependencyRules:

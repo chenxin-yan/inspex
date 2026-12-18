@@ -15,28 +15,29 @@ export interface FormatRegistration {
 export interface Format {
 	readonly suffix: string;
 	map(content: string, options: GenerateOptions): MappedSpec;
-	registrationText(params: {
-		fileName: string;
-		name: string;
-		register: FormatRegistration;
-	}): string;
+	registration(params: { fileName: string; name: string; register: FormatRegistration }): {
+		text: string;
+		nameStart: number;
+		nameLength: number;
+	};
 }
 
 const formats: readonly Format[] = [
 	{
 		suffix: ".openapi.jsonc",
 		map: mapOpenApiJsonc,
-		registrationText({ fileName, name, register }) {
+		registration({ fileName, name, register }) {
 			// Import types, not imported names: inside the augmentation a name resolves to the augmented
 			// module's own export of that name first (or to `register.interface` itself), whatever the
 			// import is called.
 			const spec = `import(${JSON.stringify(`./${win32.basename(fileName)}`)})`;
-			return `declare module ${JSON.stringify(register.module)} {
-interface ${register.interface} {
-${JSON.stringify(name)}: { paths: ${spec}.paths; components: ${spec}.components; operations: ${spec}.operations };
-}
-}
-`;
+			const prefix = `declare module ${JSON.stringify(register.module)} {\ninterface ${register.interface} {\n`;
+			const key = JSON.stringify(name);
+			return {
+				text: `${prefix}${key}: { paths: ${spec}.paths; components: ${spec}.components; operations: ${spec}.operations };\n}\n}\n`,
+				nameStart: prefix.length,
+				nameLength: key.length,
+			};
 		},
 	},
 ];

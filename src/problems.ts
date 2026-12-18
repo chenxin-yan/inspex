@@ -1,6 +1,6 @@
 // What a format reports about a spec file, shared by the formats and the mapper.
 
-/** Diagnostic codes, shown as `inspex<code>`. */
+/** Problem codes. Only fatal document and option errors are sent to TypeScript. */
 export const ProblemCode = {
 	InvalidSyntax: 1,
 	UnsupportedDocument: 2,
@@ -8,7 +8,6 @@ export const ProblemCode = {
 	UnresolvableRef: 4,
 	UnsupportedRef: 5,
 	InvalidValue: 6,
-	DuplicateRegisteredName: 7,
 	InternalError: 8,
 	InvalidOption: 9,
 	RefCycle: 10,
