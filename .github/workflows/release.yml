@@ -5,17 +5,17 @@ on:
     branches:
       - main
     paths:
-      - ".changeset/**"
-      - "src/**"
-      - "package.json"
-      - "mise.toml"
-      - "pnpm-lock.yaml"
-      - "pnpm-workspace.yaml"
-      - "tsconfig.json"
-      - "vite.config.ts"
-      - ".github/actions/**"
-      - ".github/workflows/ci.yml"
-      - ".github/workflows/release.yml"
+      - '.changeset/**'
+      - 'src/**'
+      - 'package.json'
+      - 'mise.toml'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'tsconfig.json'
+      - 'vite.config.ts'
+      - '.github/actions/**'
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/release.yml'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -85,8 +85,8 @@ jobs:
       - name: Version the package and update the release PR
         uses: changesets/action/version@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
-          pr-title: "chore: release"
-          commit-message: "chore: version package"
+          pr-title: 'chore: release'
+          commit-message: 'chore: version package'
           script: pnpm run release:version
 
   pack:

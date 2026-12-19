@@ -37,7 +37,7 @@ jobs:
           # (`@module-tag windows` / `macos`), so the test files decide, not this workflow.
           - os: ubuntu-latest
             label: Linux
-            tags: ""
+            tags: ''
           - os: macos-latest
             label: macOS
             tags: --tags-filter macos

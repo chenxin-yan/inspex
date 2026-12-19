@@ -9,7 +9,7 @@ overrides:
   vite@*: npm:@voidzero-dev/vite-plus-core@8.4.0
   vitest@*: 5.1.2
   # The test oracle needs the TypeScript 5 printer, not the project's TypeScript 7.
-  "openapi-typescript>typescript:peer": "-"
+  'openapi-typescript>typescript:peer': '-'
 
 packageExtensions:
   openapi-typescript:
