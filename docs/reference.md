@@ -87,7 +87,7 @@ The types match openapi-typescript 7.13 (with `emptyObjectsUnknown: true`, with 
 Not tested:
 
 - editors end to end (the language server was driven directly, with hover and diagnostics on one file; no editor was run against this package);
-- platforms beyond Linux locally and GitHub's `ubuntu-latest`, `macos-latest` and `windows-latest` runners (CI runs the end-to-end tests on all three with the Node.js version pinned in `mise.toml`);
+- platforms beyond Linux locally and GitHub's `ubuntu-latest`, `macos-latest` and `windows-latest` runners (CI runs the end-to-end tests on all three with the Node.js version pinned in `package.json#devEngines.runtime`);
 - `tsc --build`, `--incremental` and `--watch`, and projects that emit declarations (an earlier spike saw `TS18125` with `declaration: true`).
 
 ## Cost

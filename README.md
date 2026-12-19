@@ -161,7 +161,7 @@ The diagnostics, every difference from openapi-typescript, what each keyword bec
 
 ## Development
 
-Install [mise](https://mise.jdx.dev/getting-started.html) and review `mise.toml` and `package.json` in the repository root. Then install the Node.js version from `mise.toml` and the pnpm version from `package.json#packageManager`:
+Install [mise](https://mise.jdx.dev/getting-started.html) and review `mise.toml` and `package.json` in the repository root. Then use mise to install both tools from `package.json`: Node.js from `devEngines.runtime` and pnpm from `packageManager`.
 
 ```sh
 mise trust

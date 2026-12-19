@@ -1,11 +1,14 @@
 name: Setup
-description: Install the Node.js and pnpm that mise.toml and package.json pin, then the dependencies.
+description: Install the Node.js and pnpm versions pinned in package.json, then the dependencies.
 
 runs:
   using: composite
   steps:
     - name: Setup runtimes
       uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      with:
+        # The default cache key does not include idiomatic pins in package.json.
+        cache_key: "{{default}}-${{ hashFiles('package.json') }}"
 
     - name: Install dependencies
       shell: bash
