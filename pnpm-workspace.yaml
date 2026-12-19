@@ -6,7 +6,7 @@ minimumReleaseAgeStrict: true
 
 overrides:
   # Keep Vite plugins and Vitest on the versions bundled with Vite+.
-  vite@*: npm:@voidzero-dev/vite-plus-core@8.4.0
+  vite@*: npm:@voidzero-dev/vite-plus-core@8.4.4001
   vitest@*: 5.1.2
   # The test oracle needs the TypeScript 5 printer, not the project's TypeScript 7.
   'openapi-typescript>typescript:peer': '-'

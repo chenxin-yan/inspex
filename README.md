@@ -161,14 +161,22 @@ The diagnostics, every difference from openapi-typescript, what each keyword bec
 
 ## Development
 
-Install [mise](https://mise.jdx.dev/getting-started.html), then:
+Install [mise](https://mise.jdx.dev/getting-started.html) and review `mise.toml` and `package.json` in the repository root. Then install the Node.js version from `mise.toml` and the pnpm version from `package.json#packageManager`:
 
 ```sh
-mise trust && mise install
+mise trust
+mise install
+```
+
+Activate mise in your shell or prefix each command with `mise exec --` (for example, `mise exec -- pnpm check`).
+
+```sh
 pnpm install --frozen-lockfile
 pnpm check   # format, lint, types, peers and unused dependencies
 pnpm test    # build and check the package, then run the tests once
 ```
+
+If dependencies change after switching branches, rerun `pnpm install --frozen-lockfile`. Checks stop on a stale install rather than updating it.
 
 Use `pnpm format`, `pnpm lint`, `pnpm check:types` or `pnpm check:deps` (peer dependencies and Knip) for a focused check. Only the `:fix` variants of `format`, `lint` and `check` rewrite source files. `pnpm check:fix` applies format and lint fixes, then checks types and dependencies.
 

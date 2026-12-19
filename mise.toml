@@ -3,4 +3,4 @@
 idiomatic_version_file_enable_tools = ["pnpm"]
 
 [tools]
-node = "26.13.0"
+node = "26.15.1"
