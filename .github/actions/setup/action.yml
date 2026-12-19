@@ -1,5 +1,5 @@
 name: Setup
-description: Install the Node.js and pnpm versions pinned in package.json, then the dependencies.
+description: Install Node.js from mise.toml and pnpm from package.json, then the dependencies.
 
 runs:
   using: composite
