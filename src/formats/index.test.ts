@@ -1,3 +1,7 @@
+/**
+ * @module-tag windows
+ * @module-tag macos
+ */
 import { describe, expect, it } from 'vite-plus/test';
 
 import { ProblemCode } from '../problems.ts';
