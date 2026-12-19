@@ -23,10 +23,10 @@ Register the mapper in `tsconfig.json` (at the top level, not in `compilerOption
 
 ```jsonc
 {
-	"compilerOptions": {
-		// ...
-	},
-	"contentMappers": [{ "package": "inspex" }],
+  "compilerOptions": {
+    // ...
+  },
+  "contentMappers": [{ "package": "inspex" }],
 }
 ```
 
@@ -61,12 +61,12 @@ Anything else in `options`, or a value of the wrong type, is an error at its pla
 Save the spec as `<name>.openapi.jsonc` and import its types. With plain `fetch`:
 
 ```ts
-import type { components, paths } from "./acme.openapi.jsonc";
+import type { components, paths } from './acme.openapi.jsonc';
 
-type User = components["schemas"]["User"];
-type GetUserResponse = paths["/users/{id}"]["get"]["responses"][200]["content"]["application/json"];
+type User = components['schemas']['User'];
+type GetUserResponse = paths['/users/{id}']['get']['responses'][200]['content']['application/json'];
 
-const res = await fetch("https://api.acme.test/users/42");
+const res = await fetch('https://api.acme.test/users/42');
 const user: User = await res.json();
 user.nmae;
 //   ~~~~ Property 'nmae' does not exist on type '{ id: string; name: string; }'.
@@ -77,14 +77,14 @@ user.nmae;
 The types work with anything that accepts openapi-typescript's `paths`; for example [openapi-fetch](https://openapi-ts.dev/openapi-fetch/), which inspex does not require:
 
 ```ts
-import createClient from "openapi-fetch";
+import createClient from 'openapi-fetch';
 
-import type { paths } from "./acme.openapi.jsonc";
+import type { paths } from './acme.openapi.jsonc';
 
-const client = createClient<paths>({ baseUrl: "https://api.acme.test" });
-const { data } = await client.GET("/users/{id}", { params: { path: { id: "42" } } });
+const client = createClient<paths>({ baseUrl: 'https://api.acme.test' });
+const { data } = await client.GET('/users/{id}', { params: { path: { id: '42' } } });
 //      ^? { id: string; name: string } | undefined
-await client.GET("/userz/{id}");
+await client.GET('/userz/{id}');
 //               ~~~~~~~~~~~~~ not assignable to '"/users/{id}"'
 ```
 
@@ -99,10 +99,10 @@ By default inspex emits what openapi-typescript emits by default: a `readOnly` p
 With `"readWriteMarkers": true`, `readOnly` properties are typed `$Read<T>` and `writeOnly` properties `$Write<T>`, exactly as openapi-typescript's `readWriteMarkers` option does, and the module also exports `$Read`, `$Write`, `Readable` and `Writable`. openapi-fetch 0.17 and later understand the markers: request bodies leave `readOnly` properties out, responses leave `writeOnly` properties out. If you use the types directly, unwrap them:
 
 ```ts
-import type { components, Readable, Writable } from "./acme.openapi.jsonc";
+import type { components, Readable, Writable } from './acme.openapi.jsonc';
 
-type User = Readable<components["schemas"]["User"]>; // as received
-type NewUser = Writable<components["schemas"]["User"]>; // as sent
+type User = Readable<components['schemas']['User']>; // as received
+type NewUser = Writable<components['schemas']['User']>; // as sent
 ```
 
 ## register
@@ -119,16 +119,13 @@ each spec's module also augments `interface Specs` of `@acme/client` with one pr
 // @acme/client
 export interface Specs {}
 type Operations<Name extends keyof Specs> = Specs[Name] extends { operations: infer O } ? O : never;
-export declare function call<Name extends keyof Specs>(
-	spec: Name,
-	id: keyof Operations<Name>,
-): void;
+export declare function call<Name extends keyof Specs>(spec: Name, id: keyof Operations<Name>): void;
 ```
 
 ```ts
 // your code, with billing.openapi.jsonc under include
-call("billing", "getInvoice");
-call("billing", "getInvoce"); // error: not an operationId of billing.openapi.jsonc
+call('billing', 'getInvoice');
+call('billing', 'getInvoce'); // error: not an operationId of billing.openapi.jsonc
 ```
 
 Use unique spec names across folders. TypeScript merges registrations under the same name and reports `TS2717` if their types conflict. Without `register`, nothing is augmented.
@@ -164,16 +161,26 @@ The diagnostics, every difference from openapi-typescript, what each keyword bec
 
 ## Development
 
-Install [mise](https://mise.jdx.dev/getting-started.html), then:
+Install [mise](https://mise.jdx.dev/getting-started.html) and review `mise.toml` and `package.json` in the repository root. Then use mise to install both tools from `package.json`: Node.js from `devEngines.runtime` and pnpm from `packageManager`.
 
 ```sh
-mise trust && mise install
-pnpm install
-pnpm run check         # format and lint
-pnpm run check:types   # type check
-pnpm run test          # build dist/, then the tests
-pnpm run build         # build dist/
+mise trust
+mise install
 ```
+
+Activate mise in your shell or prefix each command with `mise exec --` (for example, `mise exec -- pnpm check`).
+
+```sh
+pnpm install --frozen-lockfile
+pnpm check   # format, lint, types, peers and unused dependencies
+pnpm test    # build and check the package, then run the tests once
+```
+
+If dependencies change after switching branches, rerun `pnpm install --frozen-lockfile`. Checks stop on a stale install rather than updating it.
+
+Use `pnpm format`, `pnpm lint`, `pnpm check:types` or `pnpm check:deps` (peer dependencies and Knip) for a focused check. Only the `:fix` variants of `format`, `lint` and `check` rewrite source files. `pnpm check:fix` applies format and lint fixes, then checks types and dependencies.
+
+`pnpm build` bundles the mapper and runs publint. `pnpm dev` rebuilds on changes. To run one test file, use `pnpm test tests/mapper.test.ts`.
 
 The end-to-end tests run the compiler on the projects in `tests/fixtures/openapi`, with `dist/server.js` as their mapper; `pnpm exec vp test run <file>` needs a build first. `openapi-typescript` is a development dependency only, the oracle of `tests/differential.test.ts`; set `INSPEX_DIFFERENTIAL_SPECS` to compare more specs.
 

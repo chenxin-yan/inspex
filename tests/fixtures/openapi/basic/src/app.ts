@@ -3,7 +3,7 @@ import type { components, operations, paths } from "./acme.openapi.jsonc";
 type User = components["schemas"]["User"];
 type GetUser = operations["getUser"];
 
-export const user: User = { id: "1", name: "Ada", settings: { theme: ["dark", 1, null] } };
+const user: User = { id: "1", name: "Ada", settings: { theme: ["dark", 1, null] } };
 export const id: GetUser["parameters"]["path"]["id"] = "1";
 export const ok: paths["/users/{id}"]["get"]["responses"][200]["content"]["application/json"] = user;
 

@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   check:
-    name: Format, lint, and type check
+    name: Static checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -23,13 +23,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
 
-      - name: Format and lint
-        run: pnpm run check
-
-      - name: Type check
-        run: pnpm run check:types
+      - run: pnpm check
 
   test:
     name: Test (${{ matrix.label }})
@@ -41,7 +37,7 @@ jobs:
           # (`@module-tag windows` / `macos`), so the test files decide, not this workflow.
           - os: ubuntu-latest
             label: Linux
-            tags: ""
+            tags: ''
           - os: macos-latest
             label: macOS
             tags: --tags-filter macos
@@ -56,10 +52,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
 
       - name: Test
-        run: pnpm run test ${{ matrix.tags }}
+        run: pnpm test ${{ matrix.tags }}
 
   # The one check to require on main. A job skipped because one it needs failed counts as
   # passing for a required check, so this one always runs and fails unless all of them succeeded.
@@ -67,6 +63,7 @@ jobs:
     name: CI passed
     if: always()
     needs: [check, test]
+    permissions: {}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

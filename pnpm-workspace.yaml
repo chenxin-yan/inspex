@@ -1,26 +1,17 @@
-# Remove after 2026-12-18 21:08 UTC, once the compiler and its native binaries are 24 hours old.
-minimumReleaseAgeExclude:
-  - typescript@7.1.2
-  - "@typescript/typescript-*@7.1.2"
+strictPeerDependencies: true
+# A check must not install dependencies or rewrite the lockfile.
+verifyDepsBeforeRun: error
+minimumReleaseAge: 1440
+minimumReleaseAgeStrict: true
 
 overrides:
-  # Vite plugins resolve the same Vite+ core that `vp pack` and `vp test` run on.
-  vite@*: npm:@voidzero-dev/vite-plus-core@1.4.0
+  # Keep Vite plugins and Vitest on the versions bundled with Vite+.
+  vite@*: npm:@voidzero-dev/vite-plus-core@8.4.4001
+  vitest@*: 5.1.2
   # The test oracle needs the TypeScript 5 printer, not the project's TypeScript 7.
-  "openapi-typescript>typescript:peer": "-"
+  'openapi-typescript>typescript:peer': '-'
 
 packageExtensions:
   openapi-typescript:
     dependencies:
       typescript: 5.9.3
-
-# Vite+ core has its own version, outside plugins' upstream `vite` peer ranges.
-peerDependencyRules:
-  allowAny:
-    - vite
-  allowedVersions:
-    vite: "*"
-
-# Dependency install scripts stay blocked; this platform binary resolves through optionalDependencies.
-allowBuilds:
-  esbuild: false
