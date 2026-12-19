@@ -345,10 +345,10 @@ it(
 						}),
 					);
 				} catch (e) {
+					if (!difference) throw new Error(`openapi-typescript failed for ${stem}`, { cause: e });
 					error = e instanceof Error ? e.message : String(e);
 				}
 				if (!difference) {
-					expect(error, stem).toBeUndefined();
 					writeFileSync(join(work, `${stem}.theirs.ts`), text ?? "");
 					writeFileSync(
 						join(work, `${stem}.check.ts`),

@@ -32,7 +32,7 @@ import { isRecord } from "./options.ts";
 const defaultMaxEntries = 200;
 const defaultMaxBytes = 128 * 1024 * 1024;
 
-export interface CacheLimits {
+interface CacheLimits {
 	maxEntries: number;
 	maxBytes: number;
 }

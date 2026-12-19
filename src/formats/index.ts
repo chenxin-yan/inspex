@@ -7,7 +7,7 @@ import type { MappedSpec } from "../problems.ts";
 import type { GenerateOptions } from "./openapi/context.ts";
 import { mapOpenApiJsonc } from "./openapi/index.ts";
 
-export interface FormatRegistration {
+interface FormatRegistration {
 	module: string;
 	interface: string;
 }

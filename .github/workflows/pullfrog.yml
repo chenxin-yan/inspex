@@ -22,14 +22,14 @@ jobs:
       contents: read
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
       - name: Run agent
-        # Unpinned on purpose: a frozen runtime can keep model aliases on old versions.
+        # Pin the bootstrap, not the runtime, so model aliases still receive patch updates.
         # https://pullfrog.com/docs/versioning
-        uses: pullfrog/pullfrog@v0
+        uses: pullfrog/pullfrog@3d7318c167f71faca9a3f0382a6ee33d9039b201 # v0.1.179
         with:
           prompt: ${{ inputs.prompt }}
         env:

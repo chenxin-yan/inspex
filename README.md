@@ -168,12 +168,14 @@ Install [mise](https://mise.jdx.dev/getting-started.html), then:
 
 ```sh
 mise trust && mise install
-pnpm install
-pnpm run check         # format and lint
-pnpm run check:types   # type check
-pnpm run test          # build dist/, then the tests
-pnpm run build         # build dist/
+pnpm install --frozen-lockfile
+pnpm check   # format, lint, types, peers and unused dependencies
+pnpm test    # build and check the package, then run the tests once
 ```
+
+Use `pnpm format`, `pnpm lint`, `pnpm check:types` or `pnpm check:deps` (peer dependencies and Knip) for a focused check. Only the `:fix` variants of `format`, `lint` and `check` rewrite source files. `pnpm check:fix` applies format and lint fixes, then checks types and dependencies.
+
+`pnpm build` bundles the mapper and runs publint. `pnpm dev` rebuilds on changes. To run one test file, use `pnpm test tests/mapper.test.ts`.
 
 The end-to-end tests run the compiler on the projects in `tests/fixtures/openapi`, with `dist/server.js` as their mapper; `pnpm exec vp test run <file>` needs a build first. `openapi-typescript` is a development dependency only, the oracle of `tests/differential.test.ts`; set `INSPEX_DIFFERENTIAL_SPECS` to compare more specs.
 

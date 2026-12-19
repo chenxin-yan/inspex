@@ -45,16 +45,17 @@
 		"access": "public"
 	},
 	"scripts": {
-		"build": "vp pack",
+		"build": "vp pack --publint",
 		"dev": "vp pack --watch",
 		"lint": "vp lint",
 		"lint:fix": "vp lint --fix",
 		"format": "vp fmt --check",
 		"format:fix": "vp fmt",
-		"check": "vp check",
-		"check:fix": "vp check --fix",
+		"check": "vp check && vp run check:types && vp run check:deps",
+		"check:fix": "vp check --fix && vp run check:types && vp run check:deps",
 		"check:types": "tsc --noEmit",
-		"test": "vp pack && vp test",
+		"check:deps": "pnpm peers check && knip",
+		"test": "vp run build && vp test run",
 		"changeset": "changeset",
 		"release:version": "changeset version && pnpm install --lockfile-only --ignore-scripts"
 	},
@@ -62,12 +63,13 @@
 		"@changesets/changelog-github": "^1.0.1",
 		"@changesets/cli": "^3.0.3",
 		"@types/node": "^26.6.6",
+		"knip": "6.55.0",
 		"openapi-fetch": "0.17.0",
 		"openapi-typescript": "7.13.0",
 		"publint": "^0.3.25",
 		"typescript": "7.1.2",
 		"typescript-7.0": "npm:typescript@7.0.2",
-		"vite-plus": "1.4.0"
+		"vite-plus": "1.9.0"
 	},
 	"packageManager": "pnpm@12.26.0"
 }

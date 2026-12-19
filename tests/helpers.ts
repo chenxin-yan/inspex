@@ -1,12 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, symlinkSync } from "node:fs";
-import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 
 export const repoRoot: string = resolve(import.meta.dirname, "..");
 export const fixturesDir: string = join(repoRoot, "tests", "fixtures", "openapi");
 
-const require = createRequire(import.meta.url);
 /** `typescript` is the 7.1 compiler the mapper needs; `typescript-7.0` shows what happens without it. */
 export type Compiler = "typescript" | "typescript-7.0";
 
@@ -25,7 +24,7 @@ export function tsc(
 	compiler: Compiler = "typescript",
 	env?: NodeJS.ProcessEnv,
 ): string[] {
-	const bin = join(dirname(require.resolve(`${compiler}/package.json`)), "bin", "tsc");
+	const bin = join(dirname(fileURLToPath(import.meta.resolve(`${compiler}/package.json`))), "bin", "tsc");
 	const result = spawnSync(process.execPath, [bin, ...args, "--pretty", "false"], {
 		cwd,
 		encoding: "utf8",

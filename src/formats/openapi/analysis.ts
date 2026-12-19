@@ -110,7 +110,7 @@ function analyzeRefCycles(
 	for (const cycle of cycles(direct)) {
 		for (const node of cycle) {
 			const info = names.get(node);
-			if (!info || info.kind !== "schemas") continue;
+			if (info?.kind !== "schemas") continue;
 			const schema = schemas[info.name];
 			if (!isObject(schema) || !hasOwnShape(schema)) continue;
 			const effective: Json = { ...schema };

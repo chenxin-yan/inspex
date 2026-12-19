@@ -44,7 +44,7 @@ export interface CloseProjectParams {
 
 export const SpanMapKind = { Atom: 1 } as const;
 
-export interface MappedOutput {
+interface MappedOutput {
 	text: string;
 	extension: ".ts";
 	mappings?: [
